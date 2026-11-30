@@ -1,0 +1,16 @@
+# Quickshell plugin build / working artifacts
+*.log
+*.tmp
+*.bak
+.DS_Store
+
+# Local data (history, inbox, locks, secrets) must never be committed
+data/
+state/
+secrets.json
+*.local.json
+
+# Editor
+.vscode/
+.idea/
+.qoder/
