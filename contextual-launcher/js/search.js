@@ -6,8 +6,7 @@
 var Search = {};
 
 Search.filter = function (cands, query) {
-  query = (query || ""):toString ? (query || "").toString() : "";
-  query = query.toLowerCase();
+  query = (query || "").toString().toLowerCase();
   if (query === "") return cands.slice();
 
   var out = [];
