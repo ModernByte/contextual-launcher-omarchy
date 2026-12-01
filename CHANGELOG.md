@@ -47,6 +47,11 @@ this release ever ran on a host. That is the headline of this version.
   confirmation, and there is no argument that skips one.
 - A workflow that finishes or is cancelled now publishes a terminal result, so
   the overlay cannot get stuck on a modal.
+- Pin slots are `Ctrl+1..5`. The canonical spec says "pinned `Ctrl+1..9`
+  stay stable", but the pinned list holds five slots (same as the canonical
+  implementation), so `Ctrl+6..9` have nothing to address. Recorded here as a
+  conscious reading of the spec, not an oversight: five stable slots, no
+  renumbering.
 - `overlay.qml`: the header renders text instead of `[object Object]`
   (`headerText` / `header.text`), the missing `tokens.fontTitle` is declared, and
   the root is a `FocusScope` so Escape still reaches the overlay when the search
@@ -60,6 +65,19 @@ this release ever ran on a host. That is the headline of this version.
   the sanitized preference, and `session.fields` / `session.snapshot.fields` can
   no longer disagree. This enforces the stated intent ("clipboard text and
   selection are never persisted") rather than changing product behaviour.
+- Persisted state is now read when the host adapter attaches. The shell attaches
+  after `Component.onCompleted`, so the old code loaded an empty store and the
+  first write silently replaced the user's pins, situations and lock.
+- The clipboard is read once per snapshot (`buildSnapshot`), never on a focus
+  event: `refreshLive()` no longer touches it.
+- A stale `undo` (a run id that is not the one on screen) is ignored instead of
+  rolling back a newer result.
+- A stale lock cannot start a workflow either; workflows now apply the same
+  rule as a single action.
+- `Ctrl+P` pins/unpins the selected row, as `translations/en.json` already
+  advertised: the feature existed in the service but was unreachable from the UI.
+- The overlay stamps a `nonce` on every command, so the service's duplicate
+  guard actually works outside the tests.
 - Search narrowing goes through the same deterministic matcher as the logic
   layer (`js/search.js` + `js/intent.js`), so aliases and intent phrases behave
   the same in the UI and in the tests.
@@ -79,7 +97,7 @@ this release ever ran on a host. That is the headline of this version.
 ### Verified
 
 - `tests/run.sh`: qmllint clean on all six QML files, no literal colours outside
-  `Theme.qml`, **63 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
+  `Theme.qml`, **69 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
 - Covered by execution: snapshot/live separation, ranking and the Quick cap,
   risk-gated preview/confirm, execution results and failure reporting, undo,
   workflow progress/cancel/retry, pins under memory, inbox and history

@@ -240,6 +240,41 @@ TestCase {
         svc.commandChannel.invoke({ action: "pin", actionId: "git.status" })
     }
 
+    function test_ctrl_p_pins_and_unpins_the_selected_row() {
+        summon()
+        overlay.setMode("command")
+        overlay.setQuery("status")
+        overlay.selectedIndex = 0
+        var row = overlay.selectedRow()
+        verify(row !== null)
+
+        overlay.togglePinSelected()
+        wait(1)
+        var pinned = overlay.pinnedRow(1)
+        verify(pinned !== null, "the row is now in slot 1")
+        compare(pinned.actionId, row.actionId)
+        compare(pinned.stableShortcut, "Ctrl+1")
+
+        // The same key unpins it.
+        overlay.setQuery("status")
+        overlay.selectedIndex = 0
+        var again = overlay.selectedRow()
+        if (again.actionId !== row.actionId) {
+            // Re-ranking may have moved it; select it explicitly.
+            for (var i = 0; i < overlay.visibleRows().length; i++) {
+                if (overlay.visibleRows()[i].actionId === row.actionId) {
+                    overlay.selectedIndex = i
+                    break
+                }
+            }
+        }
+        overlay.togglePinSelected()
+        wait(1)
+        compare(overlay.pinnedRow(1), null, "the slot is free again")
+        overlay.setMode("quick")
+        overlay.setQuery("")
+    }
+
     function test_typing_switches_to_command_mode() {
         summon()
         overlay.setMode("quick")

@@ -103,9 +103,20 @@ FocusScope {
     // ---- command channel ----------------------------------------------------
     // The ONLY way this file acts. The service ignores unknown/duplicate commands.
 
+    // Every command carries a nonce: the service drops a repeated one, so a key
+    // hold or a double click cannot execute the same action twice.
+    property int commandNonce: 0
+
     function send(cmd) {
         const svc = overlay.service
-        if (svc && svc.commandChannel) svc.commandChannel.invoke(cmd)
+        if (!svc || !svc.commandChannel) return
+        const payload = {}
+        for (const key in cmd) {
+            if (cmd.hasOwnProperty(key)) payload[key] = cmd[key]
+        }
+        overlay.commandNonce = overlay.commandNonce + 1
+        payload.nonce = overlay.commandNonce
+        svc.commandChannel.invoke(payload)
     }
 
     // ---- modes --------------------------------------------------------------
@@ -275,6 +286,14 @@ FocusScope {
             if (row && row.pinned && row.stableShortcut === shortcut) return row
         }
         return null
+    }
+
+    // Pinning is not execution: it edits the user's stable slots and nothing
+    // else. The service owns the slot assignment and refuses to move a pin.
+    function togglePinSelected() {
+        const row = overlay.selectedRow()
+        if (!row) return
+        overlay.send({ action: "pin", actionId: row.actionId })
     }
 
     function runPinned(slot) {
@@ -508,6 +527,12 @@ FocusScope {
         if ((event.modifiers & Qt.ControlModifier) !== 0) {
             if (event.key === Qt.Key_K) {
                 overlay.setMode("command")
+                event.accepted = true
+                return
+            }
+            if (event.key === Qt.Key_P) {
+                // Ctrl+P pin/unpin the selected row (translations/en.json).
+                overlay.togglePinSelected()
                 event.accepted = true
                 return
             }

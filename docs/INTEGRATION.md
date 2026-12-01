@@ -32,12 +32,27 @@ overlay.qml / bar-widget.qml / panel.qml        (UI: read state, send commands)
 Consequences:
 
 - `service.qml` is pure QtQuick. It loads in a plain QML engine, so the whole
-  state machine is testable headless (`tests/tst_service.qml`, 50 checks).
+  state machine is testable headless (`tests/tst_service.qml` and `tests/tst_entries.qml`).
 - A missing adapter is not a crash: every host method falls back to the null
   object, `status.state` becomes `degraded`, and the overlay still opens with
   universal commands.
+- The adapter is attached **after** the service completes, so `service.host`
+  changing to a live adapter triggers `loadState()` + a live-context refresh.
+  Attaching late is normal and must never wipe the store.
 - The shell API is used in exactly one place, so a Quickshell upgrade touches
   one file.
+
+---
+
+## 1a. Two things the shell, not the service, decides
+
+- **Visibility.** `overlay.open` is the shell's: bind it to
+  `service.session !== null` (or let the adapter show/hide the layer-shell
+  window on summon/dismiss). The service publishes the session; it does not own
+  a window.
+- **Focus grab.** The overlay is a `FocusScope` and handles its own keys, but
+  keyboard focus on Wayland is granted by the compositor. Until the adapter
+  grabs it, `handleKey()` only sees keys the shell delivers.
 
 ---
 

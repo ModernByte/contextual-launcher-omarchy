@@ -20,6 +20,8 @@ CL.HostPort {
     property var liveDerived: null
     property bool reachable: true
     property bool enrichRuns: true
+    property int clipboardReads: 0
+    property int clipboardWrites: 0
     property bool deferSpawns: false
     property var pendingSpawn: null
     property int spawnExitCode: 0
@@ -46,6 +48,8 @@ CL.HostPort {
         fake.liveDerived = fake.editorFlags
         fake.reachable = true
         fake.enrichRuns = true
+        fake.clipboardReads = 0
+        fake.clipboardWrites = 0
         fake.deferSpawns = false
         fake.pendingSpawn = null
         fake.spawnExitCode = 0
@@ -77,11 +81,13 @@ CL.HostPort {
     }
 
     function copyText(text) {
+        fake.clipboardWrites += 1
         fake.clipboard = String(text)
         return true
     }
 
     function clipboardText() {
+        fake.clipboardReads += 1
         return fake.clipboard
     }
 

@@ -207,25 +207,21 @@ Item {
 
         if (next === null) {
             let empty = Context.emptyFields()
+            let emptyHeader = Context.header({ fields: empty })
             _live = {
                 seq: nextSeq(),
                 takenAt: nowMs(),
-                header: Context.header({ fields: empty }),
-                headerText: Context.header({ fields: empty }).text,
+                header: emptyHeader,
+                headerText: emptyHeader.text,
                 fields: empty,
                 derived: Context.deriveFlags(null),
             }
             return _live
         }
 
+        // The clipboard is NOT read here: focus events must not touch it, and
+        // it belongs to the snapshot the user asked for (buildSnapshot).
         let fields = Context.deepCopyFields(next.fields)
-        if (enableClipboard) {
-            let clip = hostClipboard()
-            fields.clipboardText = (clip !== null && clip !== "")
-                ? Context.field(clip, "clipboard", "verified", null)
-                : Context.unavailable("clipboard empty", "clipboard")
-        }
-
         let head = Context.header({ fields: fields })
         _live = {
             seq: nextSeq(),
@@ -367,14 +363,22 @@ Item {
 
     function buildSnapshot() {
         let live = refreshLive()
-        let snap = {
+        let fields = Context.deepCopyFields(live.fields)
+        // Read once, here: the clipboard is context for THIS snapshot, never
+        // for the live stream and never for the store.
+        if (enableClipboard) {
+            let clip = hostClipboard()
+            fields.clipboardText = (clip !== null && clip !== "")
+                ? Context.field(clip, "clipboard", "verified", null)
+                : Context.unavailable("clipboard empty", "clipboard")
+        }
+        return {
             id: "snap-" + String(nowMs()) + "-" + String(nextSeq()),
             takenAt: nowMs(),
             locked: false,
-            fields: Context.deepCopyFields(live.fields),
+            fields: fields,
             derived: Context.deepCopyFlags(live.derived),
         }
-        return snap
     }
 
     function summon() {
@@ -610,6 +614,13 @@ Item {
     }
 
     function undoRun(runId) {
+        // Undo belongs to the run that produced it. A stale Undo (the user kept
+        // pressing after a newer result appeared) must not roll that one back.
+        if (runId !== undefined && runId !== null && _run.runId !== undefined
+                && _run.runId !== null && runId !== _run.runId) {
+            log("ignoring undo for a stale run: " + String(runId))
+            return
+        }
         if (!_lastUndo) {
             idleRun()
             return
@@ -943,6 +954,13 @@ Item {
             return
         }
         let required = def.requiredContext || []
+        // A stale lock cannot act on a context that may be gone: same rule as
+        // a single action, so a workflow cannot bypass it.
+        if (_session.status === "stale" && required.length > 0) {
+            failRun(workflowId, def.label,
+                    [_session.invalidReason || "The locked context is no longer valid."])
+            return
+        }
         for (let i = 0; i < required.length; i++) {
             if (!Context.available(_session.fields[required[i]])) {
                 failRun(workflowId, def.label, ["Missing context: " + required[i]])
@@ -1205,11 +1223,14 @@ Item {
     }
 
     // The adapter is attached after the service completes (it owns the
-    // compositor), so attaching it re-reads the live context and clears the
-    // degraded status instead of waiting for the next summon.
+    // compositor), so attaching it loads the persisted state, re-reads the live
+    // context and clears the degraded status. Loading here is not optional: the
+    // alternative is starting from empty state and overwriting the user's pins,
+    // history and lock on the first write.
     onHostChanged: {
         if (hostAvailable()) {
             _hostWarned = false
+            loadState()
             refreshLive()
             publishStatus("healthy", null)
             publishActions()

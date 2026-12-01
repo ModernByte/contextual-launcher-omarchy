@@ -145,6 +145,117 @@ TestCase {
         svc.host = original
     }
 
+    // The shell attaches its adapter after the service completes. Loading the
+    // store only in Component.onCompleted would then read nothing, and the first
+    // write would silently replace the user's pins, history and lock.
+    function test_persisted_state_survives_a_late_host_attach() {
+        fakeHost.reset()
+        // A restored lock is not re-enriched, so the frozen snapshot has to
+        // carry the project itself - exactly as a real lock would.
+        var fields = {
+            application: fakeHost.editorFields.application,
+            "class": fakeHost.editorFields["class"],
+            title: fakeHost.editorFields.title,
+            workspace: fakeHost.editorFields.workspace,
+            project: { value: "/home/me/DEV/ModernByte", source: "git", confidenceState: "verified", reason: null },
+            file: { value: "/home/me/DEV/ModernByte/lib/app.js", source: "git", confidenceState: "verified", reason: null },
+        }
+        fakeHost.stored = {
+            pins: '{"git.status":2}',
+            locked: JSON.stringify({
+                snapshot: {
+                    id: "snap-locked", takenAt: 1, locked: true,
+                    fields: fields, derived: fakeHost.editorFlags,
+                },
+                lockedAt: 1, valid: true, invalidReason: null,
+            }),
+            history: JSON.stringify([{
+                id: "snap-old", takenAt: 1, application: "VS Code",
+                project: "/old/project", file: "/old/project/a.js",
+                url: null, workspace: "3", key: "/old/project",
+                snapshot: {
+                    id: "snap-old", takenAt: 1, locked: true,
+                    fields: {
+                        project: { value: "/old/project", source: "git", confidenceState: "verified", reason: null },
+                    },
+                    derived: fakeHost.editorFlags,
+                },
+            }]),
+        }
+
+        // Attach the host only now: this is what the shell does.
+        svcLoader.active = false
+        svcLoader.active = true
+        wait(10)
+        svc.debug = false
+        svc.quickLimit = 5
+
+        verify(fakeHost.stored["pins"] !== undefined)
+        svc.commandChannel.invoke({ action: "summon" })
+
+        // The persisted pin survived, with its stable slot.
+        var pinned = findRow(svc.actions.all, "git.status")
+        verify(pinned !== null)
+        compare(pinned.pinned, true, "persisted pins are loaded on attach")
+        compare(pinned.stableShortcut, "Ctrl+2")
+
+        // The persisted lock was restored instead of being ignored.
+        compare(svc.session.locked, true)
+        compare(svc.session.restored, true)
+
+        // A new write keeps what it did not touch.
+        svc.commandChannel.invoke({ action: "pin", actionId: "file.open" })
+        verify(fakeHost.stored["pins"].indexOf("git.status") !== -1,
+               "the old pin was not overwritten")
+
+        // A fresh situation is added on top of the loaded ones, not instead.
+        svc.commandChannel.invoke({ action: "unlock" })
+        svc.commandChannel.invoke({ action: "refresh" })
+        var storedHistory = JSON.parse(fakeHost.stored["history"])
+        compare(storedHistory.length, 2, "the loaded situation survived the new one")
+        var hasOld = false
+        for (var i = 0; i < storedHistory.length; i++) {
+            if (storedHistory[i].id === "snap-old") hasOld = true
+        }
+        verify(hasOld, "the stored situation is still there")
+    }
+
+    // The clipboard is context for a snapshot, not a stream: focus events must
+    // not read it, and a summon reads it exactly once.
+    function test_clipboard_is_read_once_per_snapshot() {
+        reset()
+        compare(fakeHost.clipboardReads, 0)
+        summon()
+        compare(fakeHost.clipboardReads, 1, "one summon, one clipboard read")
+
+        svc.refreshLive()
+        svc.refreshLive()
+        compare(fakeHost.clipboardReads, 1, "focus events never touch the clipboard")
+
+        svc.commandChannel.invoke({ action: "refresh" })
+        compare(fakeHost.clipboardReads, 2, "a refresh takes a new snapshot")
+    }
+
+    // A stale Undo must not roll back a newer result.
+    function test_undo_of_a_stale_run_is_ignored() {
+        reset()
+        fakeHost.clipboard = "previous buffer"
+        summon()
+        svc.commandChannel.invoke({
+            action: "execute", actionId: "file.copy-path",
+            snapshotId: svc.session.snapshotId, forcePreview: false,
+        })
+        compare(svc.run.mode, "result")
+        compare(svc.run.canUndo, true)
+
+        svc.commandChannel.invoke({ action: "undo", runId: "run-from-an-older-session" })
+        compare(fakeHost.clipboard, "/home/me/DEV/ModernByte/lib/app.js",
+                "the newer run was not rolled back")
+
+        svc.commandChannel.invoke({ action: "undo", runId: svc.run.runId })
+        compare(fakeHost.clipboard, "previous buffer", "the matching Undo still works")
+    }
+
     // ---- ranking + settings ------------------------------------------------
 
     function test_quick_mode_is_capped_and_has_no_workflows() {
@@ -237,6 +348,15 @@ TestCase {
             snapshotId: svc.session.snapshotId, forcePreview: false,
         })
         compare(svc.run.mode, "error")
+
+        // A workflow is not a back door around the same rule.
+        var spawns = fakeHost.spawns.length
+        svc.commandChannel.invoke({
+            action: "workflowStart", workflowId: "workflow.review-changes",
+            snapshotId: svc.session.snapshotId,
+        })
+        compare(svc.run.mode, "error")
+        compare(fakeHost.spawns.length, spawns, "a stale workflow starts nothing")
     }
 
     // ---- risk policy -------------------------------------------------------

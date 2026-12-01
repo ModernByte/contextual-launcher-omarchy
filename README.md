@@ -10,7 +10,7 @@ Product behaviour (snapshot, modes, risk, workflows) is normative in [docs/PRODU
 
 > **Status: the logic layer and the service are implemented and tested; no host
 > adapter ships yet.** `service.qml` runs headless against a fake host and the
-> whole state machine is covered by `tests/run.sh` (63 checks). There is no
+> whole state machine is covered by `tests/run.sh` (69 checks). There is no
 > Quickshell, Hyprland or Omarchy on the development machine, so the adapter in
 > [docs/INTEGRATION.md](docs/INTEGRATION.md) has never run and live QA (theme,
 > multi-monitor, real side effects) is still open. [STATE.md](STATE.md) lists

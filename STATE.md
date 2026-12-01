@@ -9,7 +9,7 @@
 | Ветка | `fix/loadable-logic-layer` |
 | Каталог плагина | `contextual-launcher/` |
 | Entries | `service`, `overlay`, `bar-widget`, `panel` |
-| Harness | `tests/run.sh` — qmllint + инвариант темы + 63 проверки, 0 failed |
+| Harness | `tests/run.sh` — qmllint + инвариант темы + 69 проверок, 0 failed |
 
 ## Active work
 
