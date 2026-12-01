@@ -189,4 +189,90 @@ Context.looksFile = function (name) {
   return /[A-Za-z]/.test(base);
 };
 
+
+Context.unavailable = function (reason, source) {
+  return { value: null, source: source || "compositor", confidenceState: "unavailable", reason: reason || null };
+};
+
+Context.basename = function (path) {
+  if (path === null || path === undefined) return null;
+  var s = String(path).replace(/\/+$/, "");
+  var m = s.match(/([^\/]+)$/);
+  return m ? m[1] : s;
+};
+
+Context.dirname = function (path) {
+  if (path === null || path === undefined) return null;
+  var s = String(path).replace(/\/+$/, "");
+  var m = s.match(/^(.*)\/[^\/]*$/);
+  if (!m || m[1] === "") return "/";
+  return m[1];
+};
+
+Context.trim = function (s) {
+  if (s === null || s === undefined) return "";
+  return String(s).replace(/^\s+/, "").replace(/\s+$/, "");
+};
+
+Context.splitLines = function (s) {
+  var out = [];
+  if (s === null || s === undefined) return out;
+  String(s).split(/\r?\n/).forEach(function (line) {
+    if (line !== "") out.push(line);
+  });
+  return out;
+};
+
+Context.domain = function (url) {
+  if (url === null || url === undefined) return null;
+  var m = String(url).match(/^https?:\/\/([^\/]+)/);
+  return m ? m[1] : String(url);
+};
+
+Context.shellQuote = function (s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+};
+
+Context.hash = function (s) {
+  var h = 5381;
+  s = String(s || "");
+  for (var i = 0; i < s.length; i++) h = ((h * 33) + s.charCodeAt(i)) >>> 0;
+  return h;
+};
+
+Context.parseTitleDir = function (title) {
+  if (!title) return null;
+  var t = String(title);
+  var m = t.match(/(~~\/[\w.\-\/]+)/) || t.match(/(\/[\w][\w.\-\/]*)/);
+  if (!m) return null;
+  var cand = m[1];
+  if (cand.charAt(0) !== "/" && cand.indexOf("~/") !== 0) return null;
+  return cand;
+};
+
+Context.normalizeRemote = function (url) {
+  if (url === null || url === undefined) return null;
+  var s = Context.trim(url);
+  if (s === "") return null;
+  var m = s.match(/^git@([^:]+):(.+)$/);
+  if (m) s = "https://" + m[1] + "/" + m[2];
+  m = s.match(/^ssh:\/\/git@([^\/]+)\/(.+)$/);
+  if (m) s = "https://" + m[1] + "/" + m[2];
+  s = s.replace(/^git:\/\//, "https://");
+  s = s.replace(/\.git$/, "");
+  if (/^https?:\/\//.test(s)) return s;
+  return null;
+};
+
+Context.validateLocked = function (snap, fileExists) {
+  var f = snap.fields;
+  if (Context.available(f.project)) {
+    if (typeof fileExists === "function" && !fileExists(String(f.project.value))) return [false, "project closed"];
+  }
+  if (Context.available(f.file)) {
+    if (typeof fileExists === "function" && !fileExists(String(f.file.value))) return [false, "file missing"];
+  }
+  return [true, null];
+};
+
 return Context;
