@@ -119,3 +119,29 @@ LockedSnapshotPreference {
 ```
 
 Behaviour is defined in PRODUCT.md § Context Lock.
+
+## Integration API (agent provider)
+
+A provider is an external program or service that receives a Task Handoff payload.
+The launcher never sends a snapshot over the network unless a provider is configured
+and the action is explicitly confirmed.
+
+```
+AgentProvider {
+  id: string
+  label: string
+  kind: "clipboard" | "command" | "http"
+  -- command kind: argv template; {{payload}} is replaced with a temp file path
+  command: { argv: string[] }?
+  -- http kind
+  endpoint: string?
+  headers: map<string,string>?
+}
+```
+
+Rules:
+- Default provider is `clipboard` (copy payload, no network). This is always available.
+- A provider receives only declared handoff fields (PRODUCT.md § Task Handoff).
+- Invocation happens through `executeAction`, risk-gated as `external`.
+- If invocation fails, the payload remains on the clipboard and the result says so.
+- Provider configuration is a preference, not part of the snapshot.
