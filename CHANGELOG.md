@@ -53,6 +53,13 @@ this release ever ran on a host. That is the headline of this version.
   field is disabled behind a modal.
 - `bar-widget.qml`: hover reads the sibling `MouseArea.containsMouse` instead of
   a non-existent `indicator.hovered`.
+- Persistence no longer leaks private transient fields. `history` already
+  stripped `clipboardText`/`selection`, but the **lock** wrote the raw snapshot,
+  so locking context put the clipboard on disk. The sanitizers now return a fresh
+  snapshot instead of mutating their input, `lockSnapshot` stores and publishes
+  the sanitized preference, and `session.fields` / `session.snapshot.fields` can
+  no longer disagree. This enforces the stated intent ("clipboard text and
+  selection are never persisted") rather than changing product behaviour.
 - Search narrowing goes through the same deterministic matcher as the logic
   layer (`js/search.js` + `js/intent.js`), so aliases and intent phrases behave
   the same in the UI and in the tests.
