@@ -92,7 +92,12 @@ this release ever ran on a host. That is the headline of this version.
 - A lock taken while enrichment is still running freezes what the user saw: the
   late answer no longer rewrites the snapshot or clears the lock flag. The lock
   also settles the status (`ready` / `no-context`) instead of leaving the
-  overlay on "loading" forever.
+  overlay on "loading" forever. The freeze means a lock taken that early holds
+  the context as it was before enrichment (no project/file yet) - that is the
+  point of freezing, not lost context.
+- A restored lock keeps the status it had while it was live: a lock on a
+  context without project/file/url stays `no-context` instead of turning
+  `ready` after a shell restart.
 - A single in-flight action is explicitly not cancellable (the process is
   already spawned); the always-false `cancellable` field and the unreachable
   Escape branch are gone. Workflows still cancel between steps.
@@ -115,7 +120,7 @@ this release ever ran on a host. That is the headline of this version.
 ### Verified
 
 - `tests/run.sh`: qmllint clean on all six QML files, no literal colours outside
-  `Theme.qml`, **73 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
+  `Theme.qml`, **74 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
 - Covered by execution: snapshot/live separation, ranking and the Quick cap,
   risk-gated preview/confirm, execution results and failure reporting, undo,
   workflow progress/cancel/retry, pins under memory, inbox and history

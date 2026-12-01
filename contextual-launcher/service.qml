@@ -410,7 +410,10 @@ Item {
             restored = true
             let valid = validateLocked(snap)
             if (valid.valid) {
-                statusState = "ready"
+                // The same status a fresh lock gets: a snapshot without a
+                // project/file/url is not "ready", and the status must not
+                // change just because the shell restarted.
+                statusState = Context.hasContext(snap) ? "ready" : "no-context"
             } else {
                 statusState = "stale"
                 invalidReason = valid.reason

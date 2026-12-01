@@ -381,6 +381,25 @@ TestCase {
         compare(svc.quickLimit, 5)
     }
 
+    // The status of a locked snapshot must survive a restart: a lock taken on a
+    // context with no project/file/url is "no-context" while it is live, and it
+    // must not turn into "ready" just because the shell reloaded it.
+    function test_restored_lock_keeps_its_status() {
+        reset()
+        fakeHost.liveFields = ({})
+        fakeHost.liveDerived = ({})
+        fakeHost.enrichRuns = false
+        var session = summon()
+        compare(session.status, "no-context")
+        svc.commandChannel.invoke({ action: "lock" })
+        compare(svc.session.status, "no-context")
+        svc.commandChannel.invoke({ action: "dismiss" })
+
+        var restored = summon()
+        compare(restored.locked, true)
+        compare(restored.status, "no-context", "the restored lock keeps its status")
+    }
+
     function test_lock_and_unlock_are_exclusive() {
         reset()
         summon()

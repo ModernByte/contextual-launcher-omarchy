@@ -23,7 +23,7 @@ CL.HostPort {
     // The port requires enrich to be asynchronous; the harness can hold the
     // answer so a test can act while the adapter is still "working".
     property bool deferEnrich: false
-    property var pendingEnrich: null
+    property var pendingEnrichs: []
     property int reads: 0
     property int clipboardReads: 0
     property int clipboardWrites: 0
@@ -54,7 +54,7 @@ CL.HostPort {
         fake.reachable = true
         fake.enrichRuns = true
         fake.deferEnrich = false
-        fake.pendingEnrich = null
+        fake.pendingEnrichs = []
         fake.attached = true
         fake.reads = 0
         fake.clipboardReads = 0
@@ -123,7 +123,10 @@ CL.HostPort {
 
     function enrich(fields, callback) {
         if (fake.deferEnrich) {
-            fake.pendingEnrich = { fields: fields, done: callback }
+            // A queue, not a slot: two summons in a row must not lose one.
+            var queue = fake.pendingEnrichs.slice()
+            queue.push({ fields: fields, done: callback })
+            fake.pendingEnrichs = queue
             return
         }
         if (fake.enrichRuns) fake._fillEnriched(fields)
@@ -132,9 +135,10 @@ CL.HostPort {
 
     // Answer a deferred enrichment, as a slow adapter eventually would.
     function finishEnrich() {
-        var pending = fake.pendingEnrich
-        fake.pendingEnrich = null
-        if (!pending) return
+        if (fake.pendingEnrichs.length === 0) return
+        var queue = fake.pendingEnrichs.slice()
+        var pending = queue.shift()
+        fake.pendingEnrichs = queue
         if (fake.enrichRuns) fake._fillEnriched(pending.fields)
         pending.done()
     }
