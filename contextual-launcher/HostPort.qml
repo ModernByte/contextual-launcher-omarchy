@@ -45,7 +45,8 @@ QtObject {
         return false
     }
 
-    // Read only on summon, and only when the user enabled clipboard context.
+    // Read only when a snapshot is taken (summon or refresh), and only when
+    // the user enabled clipboard context. Never on a focus event.
     function clipboardText() {
         return null
     }

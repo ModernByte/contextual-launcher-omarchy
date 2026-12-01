@@ -20,6 +20,10 @@ CL.HostPort {
     property var liveDerived: null
     property bool reachable: true
     property bool enrichRuns: true
+    // The port requires enrich to be asynchronous; the harness can hold the
+    // answer so a test can act while the adapter is still "working".
+    property bool deferEnrich: false
+    property var pendingEnrich: null
     property int reads: 0
     property int clipboardReads: 0
     property int clipboardWrites: 0
@@ -49,6 +53,8 @@ CL.HostPort {
         fake.liveDerived = fake.editorFlags
         fake.reachable = true
         fake.enrichRuns = true
+        fake.deferEnrich = false
+        fake.pendingEnrich = null
         fake.attached = true
         fake.reads = 0
         fake.clipboardReads = 0
@@ -100,22 +106,37 @@ CL.HostPort {
         return { fields: fake.liveFields, derived: fake.liveDerived }
     }
 
-    function enrich(fields, callback) {
-        if (fake.enrichRuns) {
-            fields.project = {
-                value: "/home/me/DEV/ModernByte",
-                source: "git",
-                confidenceState: "verified",
-                reason: null,
-            }
-            fields.file = {
-                value: "/home/me/DEV/ModernByte/lib/app.js",
-                source: "git",
-                confidenceState: "verified",
-                reason: null,
-            }
+    function _fillEnriched(fields) {
+        fields.project = {
+            value: "/home/me/DEV/ModernByte",
+            source: "git",
+            confidenceState: "verified",
+            reason: null,
         }
+        fields.file = {
+            value: "/home/me/DEV/ModernByte/lib/app.js",
+            source: "git",
+            confidenceState: "verified",
+            reason: null,
+        }
+    }
+
+    function enrich(fields, callback) {
+        if (fake.deferEnrich) {
+            fake.pendingEnrich = { fields: fields, done: callback }
+            return
+        }
+        if (fake.enrichRuns) fake._fillEnriched(fields)
         callback()
+    }
+
+    // Answer a deferred enrichment, as a slow adapter eventually would.
+    function finishEnrich() {
+        var pending = fake.pendingEnrich
+        fake.pendingEnrich = null
+        if (!pending) return
+        if (fake.enrichRuns) fake._fillEnriched(pending.fields)
+        pending.done()
     }
 
     function pathExists(path) {

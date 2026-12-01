@@ -346,8 +346,9 @@ FocusScope {
             if (current.runId) overlay.send({ action: "workflowCancel", runId: current.runId })
             return
         }
-        // An in-flight action cannot be cancelled: the process is already spawned,
-// and pretending to stop it would be a lie. The modal waits for the result.
+        // An in-flight action cannot be cancelled: the process is already
+        // spawned, and pretending to stop it would be a lie. The modal waits
+        // for the result.
         if (overlay.runMode === "running") return
         overlay.send({ action: "cancelRun" })
     }

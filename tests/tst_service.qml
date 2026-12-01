@@ -280,6 +280,39 @@ TestCase {
                 "the refused workflow pin did not take slot 1")
     }
 
+    // A lock taken while enrichment is still running freezes what the user saw.
+    // The late answer must not rewrite the snapshot, and the lock must survive.
+    function test_lock_during_enrichment_freezes_the_snapshot() {
+        reset()
+        fakeHost.deferEnrich = true
+        var session = summon()
+        compare(session.status, "loading")
+        var snapshotId = session.snapshotId
+
+        svc.commandChannel.invoke({ action: "lock" })
+        compare(svc.session.locked, true)
+        compare(svc.session.snapshot.locked, true, "the snapshot itself is marked")
+        verify(contains(ids(svc.actions.all), "context.unlock"), "unlock is reachable")
+        verify(!contains(ids(svc.actions.all), "context.lock"))
+
+        // The adapter answers after the lock.
+        fakeHost.finishEnrich()
+        wait(1)
+        compare(svc.session.snapshotId, snapshotId, "the locked snapshot is kept")
+        compare(svc.session.snapshot.locked, true, "and stays locked")
+        compare(svc.session.locked, true)
+        compare(svc.session.fields.project.value, null,
+                "the late enrichment is not applied to a frozen snapshot")
+        verify(contains(ids(svc.actions.all), "context.unlock"),
+               "unlock is still reachable after the late answer")
+        verify(!contains(ids(svc.actions.all), "context.lock"))
+
+        // A refresh must not drop the lock either.
+        svc.commandChannel.invoke({ action: "refresh" })
+        compare(svc.session.locked, true, "refresh keeps the lock")
+        fakeHost.deferEnrich = false
+    }
+
     // The adapter object may arrive detached and become attached later; the
     // service must load the store at that moment, exactly once.
     function test_host_attaching_late_boots_the_service() {

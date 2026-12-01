@@ -76,16 +76,18 @@ Item {
     property var _pendingRun: null
     property var _workflow: null
     property var _lastUndo: null
-    // Duplicate guard: a repeated (source, nonce) pair is dropped, so a held key or
-// a double click cannot run the same command twice. Keyed by source, because
-// each entry counts from its own zero and they must not shadow each other.
+        // Duplicate guard: a repeated (source, nonce) pair is dropped, so a held
+    // key or a double click cannot run the same command twice. Keyed by source,
+    // because each entry counts from its own zero and they must not shadow
+    // each other.
     property var _lastNonces: ({})
 
     property int _seq: 0
     property bool _hostWarned: false
-    // The store is read once per service instance, when a live adapter first
-    // becomes available - never while it is missing, and never twice.
+    // The store is read once per adapter, when it first becomes available -
+    // never while it is missing, and never twice for the same one.
     property bool _storeLoaded: false
+    property var _storeHost: null
 
     // ---- command channel (UI -> service; the service is the only actor) ----
 
@@ -443,8 +445,18 @@ Item {
         let fields = Context.deepCopyFields(snap.fields)
         enrich(fields, function () {
             if (!_session || _session.snapshotId !== snap.id) return
+            // A lock is a freeze. If the user locked while the adapter was
+            // still working, the late answer must not rewrite the snapshot the
+            // user just froze (UX-SPEC: Lock does not rewrite the session
+            // snapshot mid-flight); the stored preference was taken from the
+            // same fields, so both stay consistent.
+            if (_session.snapshot.locked) {
+                publishActions()
+                log("enrichment dropped: context locked while loading")
+                return
+            }
             let next = {
-                id: snap.id, takenAt: snap.takenAt, locked: !!snap.locked,
+                id: snap.id, takenAt: snap.takenAt, locked: false,
                 fields: fields, derived: snap.derived,
             }
             let statusState = Context.hasContext(next) ? "ready" : "no-context"
@@ -505,6 +517,13 @@ Item {
         _lockedPref = pref
         saveKey("locked", pref)
         _publishLockFlag(true)
+        // A locked snapshot is not "loading" any more: whatever was known when
+        // the user locked is what they froze.
+        patchSession({
+            status: _session.status === "stale"
+                ? "stale"
+                : (Context.hasContext(_session.snapshot) ? "ready" : "no-context"),
+        })
         publishActions()
         log("context locked")
     }
@@ -1282,8 +1301,11 @@ Item {
     // start is still pointless I/O.
     function _hostReady() {
         _hostWarned = false
-        if (!_storeLoaded) {
+        // Once per adapter: a different adapter means a different store, so it
+        // is read again; flipping `attached` on the same one is not a reload.
+        if (!_storeLoaded || _storeHost !== host) {
             _storeLoaded = true
+            _storeHost = host
             loadState()
         }
         refreshLive()

@@ -40,7 +40,8 @@ Consequences:
   changing to a live adapter triggers `loadState()` + a live-context refresh.
   Attaching late is normal and must never wipe the store. An adapter that is
   handed over **detached** and flips `attached` later is handled too: the
-  service watches the property. The store is read once per attach.
+  service watches the property. The store is read once per adapter (a different
+  adapter object is a different store).
 - The shell API is used in exactly one place, so a Quickshell upgrade touches
   one file.
 
@@ -69,7 +70,7 @@ Declared in `HostPort.qml`; the service calls only these members.
 | `write(key, text) -> bool` | Atomic write; `true` only when the data really landed. |
 | `erase(key)` | Remove a key (used by unlock / clear history). |
 | `copyText(text) -> bool` | Replace the clipboard contents. |
-| `clipboardText() -> string \| null` | Read the clipboard. Only called on summon and only when the user enabled clipboard context. |
+| `clipboardText() -> string \| null` | Read the clipboard. Only called when a snapshot is taken (summon or refresh) and only when the user enabled clipboard context. |
 | `liveContext() -> { fields, derived } \| null` | Focused window snapshot; `null` when nothing is focused. Called on focus events. |
 | `enrich(fields, callback)` | Fill `project`, `file`, `url` (git root, terminal cwd, remote). Must be asynchronous; calls `callback()` when finished. The service hands over a **copy** of the context map and publishes a fresh snapshot from it, so the adapter may mutate its argument freely. |
 | `pathExists(path) -> bool \| null` | `null` means "cannot tell". A lock is invalidated only by a proven absence. |

@@ -87,7 +87,12 @@ this release ever ran on a host. That is the headline of this version.
   each count from their own zero, so they cannot shadow each other.
 - `host.enrich` now receives a copy of the context map and the service publishes
   a fresh snapshot from it: a published object is never mutated in place by the
-  adapter.
+  adapter. The store is read once per adapter (a different adapter is a
+  different store).
+- A lock taken while enrichment is still running freezes what the user saw: the
+  late answer no longer rewrites the snapshot or clears the lock flag. The lock
+  also settles the status (`ready` / `no-context`) instead of leaving the
+  overlay on "loading" forever.
 - A single in-flight action is explicitly not cancellable (the process is
   already spawned); the always-false `cancellable` field and the unreachable
   Escape branch are gone. Workflows still cancel between steps.
@@ -110,7 +115,7 @@ this release ever ran on a host. That is the headline of this version.
 ### Verified
 
 - `tests/run.sh`: qmllint clean on all six QML files, no literal colours outside
-  `Theme.qml`, **72 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
+  `Theme.qml`, **73 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
 - Covered by execution: snapshot/live separation, ranking and the Quick cap,
   risk-gated preview/confirm, execution results and failure reporting, undo,
   workflow progress/cancel/retry, pins under memory, inbox and history
