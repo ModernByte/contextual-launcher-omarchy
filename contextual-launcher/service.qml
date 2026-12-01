@@ -467,17 +467,22 @@ Item {
 
     function lockSnapshot() {
         if (!_session) return
-        let snap = Context.deepCopySnapshot(_session.snapshot)
-        snap.locked = true
-        _lockedPref = {
-            snapshot: snap,
+        // The lock is what gets restored later, so it is sanitized before it is
+        // stored or published: a frozen context never carries the clipboard.
+        let pref = Store.sanitizeLocked({
+            snapshot: Context.deepCopySnapshot(_session.snapshot),
             lockedAt: nowMs(),
             valid: _session.status !== "stale",
             invalidReason: _session.invalidReason,
-        }
-        saveKey("locked", _lockedPref)
+        })
+        if (!pref) return
+        _lockedPref = pref
+        saveKey("locked", pref)
         patchSession({
-            snapshot: snap,
+            snapshot: pref.snapshot,
+            // One view of the fields: `session.fields` and
+            // `session.snapshot.fields` must never disagree.
+            fields: pref.snapshot.fields,
             locked: true,
             status: _session.status === "stale" ? "stale" : "ready",
         })

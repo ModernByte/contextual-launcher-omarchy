@@ -54,23 +54,41 @@ function sanitizePins(raw) {
     return out;
 }
 
+// A sanitizer must never mutate its input: the service may still be publishing
+// the very object it hands over, so an in-place edit would either leak
+// "not stored" into the live session or leave a secret in an object that is
+// written again later. Returns a fresh snapshot with the transient fields
+// emptied.
+function _cleanSnapshot(snapshot, reason) {
+    var out = {};
+    for (var key in snapshot) {
+        if (snapshot.hasOwnProperty(key)) out[key] = snapshot[key];
+    }
+    out.locked = true;
+
+    var fields = {};
+    var source = snapshot.fields || {};
+    for (var name in source) {
+        if (source.hasOwnProperty(name)) fields[name] = source[name];
+    }
+    fields.clipboardText = {
+        value: null, source: "user", confidenceState: "unavailable", reason: reason,
+    };
+    fields.selection = {
+        value: null, source: "user", confidenceState: "unavailable", reason: reason,
+    };
+    out.fields = fields;
+    return out;
+}
+
 // A locked snapshot is a preference: only a well-formed record is restored,
 // and the transient fields are never trusted from disk.
 function sanitizeLocked(raw) {
     if (!raw || typeof raw !== "object" || !raw.snapshot) return null;
     var snapshot = raw.snapshot;
     if (!snapshot.id || !snapshot.fields) return null;
-    snapshot.locked = true;
-    snapshot.fields.clipboardText = {
-        value: null, source: "user", confidenceState: "unavailable",
-        reason: "not stored",
-    };
-    snapshot.fields.selection = {
-        value: null, source: "user", confidenceState: "unavailable",
-        reason: "not stored",
-    };
     return {
-        snapshot: snapshot,
+        snapshot: _cleanSnapshot(snapshot, "not stored"),
         lockedAt: Number(raw.lockedAt) || 0,
         valid: raw.valid !== false,
         invalidReason: raw.invalidReason || null,
@@ -84,18 +102,12 @@ function sanitizeHistory(raw, limit) {
     for (var i = 0; i < raw.length && out.length < cap; i++) {
         var entry = raw[i];
         if (!entry || typeof entry !== "object" || !entry.id || !entry.snapshot) continue;
-        entry.snapshot.locked = true;
-        if (entry.snapshot.fields) {
-            entry.snapshot.fields.clipboardText = {
-                value: null, source: "user", confidenceState: "unavailable",
-                reason: "not stored in history",
-            };
-            entry.snapshot.fields.selection = {
-                value: null, source: "user", confidenceState: "unavailable",
-                reason: "not stored in history",
-            };
+        var copy = {};
+        for (var key in entry) {
+            if (entry.hasOwnProperty(key)) copy[key] = entry[key];
         }
-        out.push(entry);
+        copy.snapshot = _cleanSnapshot(entry.snapshot, "not stored in history");
+        out.push(copy);
     }
     return out;
 }

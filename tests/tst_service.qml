@@ -177,6 +177,8 @@ TestCase {
         verify(contains(ids(svc.actions.all), "context.unlock"))
         verify(!contains(ids(svc.actions.all), "context.lock"))
         verify(fakeHost.stored["locked"] !== undefined, "the lock is persisted")
+        verify(svc.session.fields === svc.session.snapshot.fields,
+               "the published session has one view of the fields")
 
         svc.commandChannel.invoke({ action: "unlock" })
         compare(svc.session.locked, false)
@@ -188,6 +190,34 @@ TestCase {
         var session = summon()
         compare(session.locked, true)
         compare(session.restored, true)
+    }
+
+    // Persisted state must not carry what the product promises never to store:
+    // the clipboard and the selection are context, not data.
+    function test_private_fields_are_never_persisted() {
+        reset()
+        fakeHost.clipboard = "hunter2 super secret"
+        var session = summon()
+        compare(session.fields.clipboardText.value, "hunter2 super secret")
+
+        svc.commandChannel.invoke({ action: "lock" })
+        var locked = fakeHost.stored["locked"]
+        verify(locked !== undefined, "the lock is persisted")
+        verify(locked.indexOf("hunter2") === -1, "the clipboard never reaches the lock file")
+        compare(svc.session.fields.clipboardText.value, null, "and the published lock is clean too")
+
+        var history = fakeHost.stored["history"]
+        verify(history !== undefined)
+        verify(history.indexOf("hunter2") === -1, "the clipboard never reaches the history file")
+
+        svc.commandChannel.invoke({ action: "unlock" })
+        svc.commandChannel.invoke({
+            action: "execute", actionId: "inbox.capture",
+            snapshotId: svc.session.snapshotId, forcePreview: false,
+        })
+        svc.commandChannel.invoke({ action: "confirm", runId: svc.run.runId })
+        var inbox = fakeHost.stored["inbox"]
+        verify(inbox.indexOf("hunter2") === -1, "the clipboard never reaches the inbox")
     }
 
     function test_stale_lock_degrades_to_universal_commands() {
