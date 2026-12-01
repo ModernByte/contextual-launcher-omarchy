@@ -117,4 +117,49 @@ Omarchy is explicitly agentic. The architecture treats agents as first-class:
 - Optional debug overlay or panel section showing recent context transitions and rule decisions.
 - Lightweight counters for executed actions and failures (opt-in telemetry only).
 
+## 11. Module Layout As Implemented
+
+The files below exist and are covered by `tests/run.sh`. Everything not listed
+here (host adapter, extractors, theme values) is still open — see
+[STATE.md](../STATE.md).
+
+```
+contextual-launcher/
+├── manifest.json          # kinds: service, overlay, bar-widget, panel
+├── service.qml            # the only state owner and the only executor
+├── overlay.qml            # one overlay: Quick / Command / Context
+├── bar-widget.qml         # indicator; vocabulary = { summon }
+├── panel.qml              # settings editor; otherwise sends commands
+├── HostPort.qml           # host boundary (null object by default)
+├── Theme.qml              # the single placeholder palette (TODO-theme)
+└── js/
+    ├── context.js         # ContextField, Snapshot, header, lock validation
+    ├── actions.js         # 18 canonical actions + packs registry
+    ├── workflow.js        # 2 canonical workflows + packs registry
+    ├── score.js           # ranking, Quick Mode rules
+    ├── search.js          # alias + fuzzy matcher
+    ├── intent.js          # phrase → candidate boost
+    ├── commands.js        # pure execution plans and argv builders
+    ├── memory.js          # per-context action usage
+    ├── history.js         # situations + diff
+    ├── inbox.js           # captured situations
+    └── store.js           # persistence codec + sanitizers
+```
+
+**Ownership rules that the code enforces:**
+
+- The UI never mutates published state and never executes: it reads `session`,
+  `actions`, `run`, `status`, `live` and sends commands through
+  `service.commandChannel`.
+- `service.qml` is pure QtQuick. Everything outside the plugin (compositor,
+  storage, clipboard, processes) crosses `HostPort.qml`, so the service loads and
+  is testable without Quickshell. The adapter contract and a reference
+  implementation are in [INTEGRATION.md](INTEGRATION.md).
+- Execution is split in two: `js/commands.js` decides *what* to run (a plan, pure
+  and testable), `service.qml` is the only place that calls the host to run it.
+- `forcePreview` can only add a confirmation. There is no argument that skips a
+  Modify/External/Critical preview, including on the IPC path.
+- Published objects are replaced, never mutated, so bindings fire. A missing host
+  degrades `status.state` to `degraded`; it does not crash the overlay.
+
 This architecture is deliberately aligned with Omarchy’s design goals: one coherent, beautiful, keyboard-driven, agent-ready desktop that remains reliable under real daily use.

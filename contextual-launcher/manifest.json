@@ -1,0 +1,15 @@
+{
+  "id": "ModernByte/contextual-launcher",
+  "name": "Contextual Launcher",
+  "version": "0.2.0",
+  "author": "Modern Byte",
+  "license": "MIT",
+  "description": "Context-aware command center: one overlay, a frozen context snapshot, ranked actions.",
+  "tags": ["launcher", "productivity", "context", "developer", "workflow"],
+  "entries": [
+    { "kind": "service", "id": "service", "entry": "service.qml" },
+    { "kind": "overlay", "id": "overlay", "entry": "overlay.qml" },
+    { "kind": "bar-widget", "id": "indicator", "entry": "bar-widget.qml" },
+    { "kind": "panel", "id": "panel", "entry": "panel.qml" }
+  ]
+}
