@@ -61,23 +61,36 @@ this release ever ran on a host. That is the headline of this version.
 - Persistence no longer leaks private transient fields. `history` already
   stripped `clipboardText`/`selection`, but the **lock** wrote the raw snapshot,
   so locking context put the clipboard on disk. The sanitizers now return a fresh
-  snapshot instead of mutating their input, `lockSnapshot` stores and publishes
-  the sanitized preference, and `session.fields` / `session.snapshot.fields` can
-  no longer disagree. This enforces the stated intent ("clipboard text and
-  selection are never persisted") rather than changing product behaviour.
-- Persisted state is now read when the host adapter attaches. The shell attaches
-  after `Component.onCompleted`, so the old code loaded an empty store and the
-  first write silently replaced the user's pins, situations and lock.
+  snapshot instead of mutating their input, and `lockSnapshot` stores only the
+  sanitized preference. The live session is not rewritten (UX-SPEC: "Lock writes
+  a persistent preference; it does not rewrite the current session snapshot
+  mid-flight"): lock and unlock replace the snapshot but keep the very same
+  `fields` object, so `session.fields` and `session.snapshot.fields` stay one
+  view and Context Mode keeps showing what the user was looking at.
+- Persisted state is now read when the host adapter attaches — including the
+  case where the shell hands over the adapter first and flips `attached` later.
+  The old code loaded an empty store and the first write silently replaced the
+  user's pins, situations and lock. The store is read once per attach.
 - The clipboard is read once per snapshot (`buildSnapshot`), never on a focus
-  event: `refreshLive()` no longer touches it.
+  event: `refreshLive()` no longer touches it. With `enableClipboard` off, an
+  adapter that still reports a clipboard field cannot put it in the snapshot.
 - A stale `undo` (a run id that is not the one on screen) is ignored instead of
   rolling back a newer result.
 - A stale lock cannot start a workflow either; workflows now apply the same
   rule as a single action.
 - `Ctrl+P` pins/unpins the selected row, as `translations/en.json` already
   advertised: the feature existed in the service but was unreachable from the UI.
-- The overlay stamps a `nonce` on every command, so the service's duplicate
-  guard actually works outside the tests.
+  A workflow row is refused, so a pin attempt cannot burn a `Ctrl+N` slot
+  (parity with the canonical implementation).
+- Every entry stamps its commands with a `nonce` **and a source**, and the
+  service de-duplicates per source. The palette, the panel and the bar widget
+  each count from their own zero, so they cannot shadow each other.
+- `host.enrich` now receives a copy of the context map and the service publishes
+  a fresh snapshot from it: a published object is never mutated in place by the
+  adapter.
+- A single in-flight action is explicitly not cancellable (the process is
+  already spawned); the always-false `cancellable` field and the unreachable
+  Escape branch are gone. Workflows still cancel between steps.
 - Search narrowing goes through the same deterministic matcher as the logic
   layer (`js/search.js` + `js/intent.js`), so aliases and intent phrases behave
   the same in the UI and in the tests.
@@ -97,7 +110,7 @@ this release ever ran on a host. That is the headline of this version.
 ### Verified
 
 - `tests/run.sh`: qmllint clean on all six QML files, no literal colours outside
-  `Theme.qml`, **69 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
+  `Theme.qml`, **72 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
 - Covered by execution: snapshot/live separation, ranking and the Quick cap,
   risk-gated preview/confirm, execution results and failure reporting, undo,
   workflow progress/cancel/retry, pins under memory, inbox and history

@@ -76,10 +76,16 @@ Item {
     property var _pendingRun: null
     property var _workflow: null
     property var _lastUndo: null
-    property var _lastCommandNonce: null
+    // Duplicate guard: a repeated (source, nonce) pair is dropped, so a held key or
+// a double click cannot run the same command twice. Keyed by source, because
+// each entry counts from its own zero and they must not shadow each other.
+    property var _lastNonces: ({})
 
     property int _seq: 0
     property bool _hostWarned: false
+    // The store is read once per service instance, when a live adapter first
+    // becomes available - never while it is missing, and never twice.
+    property bool _storeLoaded: false
 
     // ---- command channel (UI -> service; the service is the only actor) ----
 
@@ -371,6 +377,10 @@ Item {
             fields.clipboardText = (clip !== null && clip !== "")
                 ? Context.field(clip, "clipboard", "verified", null)
                 : Context.unavailable("clipboard empty", "clipboard")
+        } else {
+            // The switch is a promise, not a hint: an adapter that still hands
+            // over a clipboard field must not smuggle it into the snapshot.
+            fields.clipboardText = Context.unavailable("clipboard context disabled", "clipboard")
         }
         return {
             id: "snap-" + String(nowMs()) + "-" + String(nextSeq()),
@@ -427,15 +437,24 @@ Item {
     }
 
     function enrichSnapshot(snap) {
-        enrich(snap.fields, function () {
+        // The adapter enriches the map it is given, so it is given a copy: a
+        // published object is never mutated in place by anyone. The enriched
+        // map then goes into a fresh snapshot, so bindings see one new object.
+        let fields = Context.deepCopyFields(snap.fields)
+        enrich(fields, function () {
             if (!_session || _session.snapshotId !== snap.id) return
-            let statusState = Context.hasContext(snap) ? "ready" : "no-context"
-            let diff = rememberSnapshot(snap)
+            let next = {
+                id: snap.id, takenAt: snap.takenAt, locked: !!snap.locked,
+                fields: fields, derived: snap.derived,
+            }
+            let statusState = Context.hasContext(next) ? "ready" : "no-context"
+            let diff = rememberSnapshot(next)
             patchSession({
+                snapshot: next,
                 status: statusState,
-                header: Context.header(snap),
-                headerText: Context.header(snap).text,
-                fields: snap.fields,
+                header: Context.header(next),
+                headerText: Context.header(next).text,
+                fields: fields,
                 diff: diff,
                 invalidReason: null,
             })
@@ -471,8 +490,11 @@ Item {
 
     function lockSnapshot() {
         if (!_session) return
-        // The lock is what gets restored later, so it is sanitized before it is
-        // stored or published: a frozen context never carries the clipboard.
+        // The preference is what gets restored later, so it is sanitized before
+        // it is stored: `locked.json` never carries the clipboard. The session
+        // itself is NOT rewritten (UX-SPEC: "Lock writes a persistent
+        // preference; it does not rewrite the current session snapshot
+        // mid-flight"), so the live fields stay exactly as they are.
         let pref = Store.sanitizeLocked({
             snapshot: Context.deepCopySnapshot(_session.snapshot),
             lockedAt: nowMs(),
@@ -482,14 +504,7 @@ Item {
         if (!pref) return
         _lockedPref = pref
         saveKey("locked", pref)
-        patchSession({
-            snapshot: pref.snapshot,
-            // One view of the fields: `session.fields` and
-            // `session.snapshot.fields` must never disagree.
-            fields: pref.snapshot.fields,
-            locked: true,
-            status: _session.status === "stale" ? "stale" : "ready",
-        })
+        _publishLockFlag(true)
         publishActions()
         log("context locked")
     }
@@ -498,17 +513,28 @@ Item {
         _lockedPref = null
         hostErase("locked")
         if (_session) {
-            let snap = Context.deepCopySnapshot(_session.snapshot)
-            snap.locked = false
+            _publishLockFlag(false)
             patchSession({
-                snapshot: snap,
-                locked: false,
-                status: Context.hasContext(snap) ? "ready" : "no-context",
+                status: Context.hasContext(_session.snapshot) ? "ready" : "no-context",
                 invalidReason: null,
             })
         }
         publishActions()
         log("context unlocked")
+    }
+
+    // Lock/unlock only toggle a flag: the snapshot object is replaced (never
+    // mutated) but it keeps the very same `fields` object, so `session.fields`
+    // and `session.snapshot.fields` stay one view and no context is rewritten.
+    function _publishLockFlag(locked) {
+        let snap = _session.snapshot
+        patchSession({
+            snapshot: {
+                id: snap.id, takenAt: snap.takenAt, locked: locked === true,
+                fields: snap.fields, derived: snap.derived,
+            },
+            locked: locked === true,
+        })
     }
 
     // Unknown is not "gone": a lock is only invalidated when the host can
@@ -666,7 +692,6 @@ Item {
             title: def.label,
             riskLevel: def.riskLevel,
             lines: [],
-            cancellable: false,
         })
 
         let plan = Commands.plan(def.id, snap)
@@ -1081,6 +1106,13 @@ Item {
 
     function togglePin(actionId) {
         if (!actionId) return
+        // Pins address action definitions. A workflow row has no definition to
+        // pin, and burning a slot on one would make `Ctrl+N` look broken
+        // (the canonical implementation refuses the same way).
+        if (!Actions.get(actionId)) {
+            log("not pinnable: " + String(actionId))
+            return
+        }
         let pins = shallowCopy(_pins)
         if (pins[actionId] !== undefined) {
             delete pins[actionId]
@@ -1151,8 +1183,11 @@ Item {
     function invokeCommand(cmd) {
         if (!cmd || typeof cmd !== "object") return
         if (cmd.nonce !== undefined) {
-            if (cmd.nonce === _lastCommandNonce) return
-            _lastCommandNonce = cmd.nonce
+            let source = cmd.source !== undefined ? String(cmd.source) : "unknown"
+            if (_lastNonces[source] === cmd.nonce) return
+            let nonces = shallowCopy(_lastNonces)
+            nonces[source] = cmd.nonce
+            _lastNonces = nonces
         }
 
         let action = cmd.action
@@ -1210,32 +1245,49 @@ Item {
     }
 
     Component.onCompleted: {
-        loadState()
-        refreshLive()
         if (hostAvailable()) {
-            publishStatus("healthy", null)
+            _hostReady()
         } else {
             _hostWarned = true
             publishStatus("degraded", "Host adapter not attached")
+            refreshLive()
         }
         log("service ready: " + String(Actions.defs().length) + " actions, "
             + String(Workflow.defs().length) + " workflows")
     }
 
     // The adapter is attached after the service completes (it owns the
-    // compositor), so attaching it loads the persisted state, re-reads the live
-    // context and clears the degraded status. Loading here is not optional: the
-    // alternative is starting from empty state and overwriting the user's pins,
-    // history and lock on the first write.
+    // compositor), so becoming ready loads the persisted state, re-reads the
+    // live context and clears the degraded status. Loading here is not
+    // optional: the alternative is starting from empty state and overwriting
+    // the user's pins, history and lock on the first write.
     onHostChanged: {
-        if (hostAvailable()) {
-            _hostWarned = false
-            loadState()
-            refreshLive()
-            publishStatus("healthy", null)
-            publishActions()
-            return
+        if (hostAvailable()) _hostReady()
+        else noteMissingHost()
+    }
+
+    // The shell may hand over the adapter object first and flip `attached`
+    // later, once the compositor and the store are ready. Without this the
+    // service would stay degraded and read nothing.
+    Connections {
+        target: host
+        ignoreUnknownSignals: true
+        function onAttachedChanged() {
+            if (hostAvailable()) _hostReady()
+            else noteMissingHost()
         }
-        noteMissingHost()
+    }
+
+    // One load per attach: idempotent, but reading five files twice on every
+    // start is still pointless I/O.
+    function _hostReady() {
+        _hostWarned = false
+        if (!_storeLoaded) {
+            _storeLoaded = true
+            loadState()
+        }
+        refreshLive()
+        publishStatus("healthy", null)
+        publishActions()
     }
 }

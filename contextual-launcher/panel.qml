@@ -44,9 +44,21 @@ Item {
         svc[name] = value
     }
 
+    // Every command is stamped (nonce + source) so the service's duplicate guard
+    // covers this surface too.
+    property int commandNonce: 0
+
     function send(cmd) {
         const svc = panel.service
-        if (svc && svc.commandChannel) svc.commandChannel.invoke(cmd)
+        if (!svc || !svc.commandChannel) return
+        const payload = {}
+        for (const key in cmd) {
+            if (cmd.hasOwnProperty(key)) payload[key] = cmd[key]
+        }
+        panel.commandNonce = panel.commandNonce + 1
+        payload.nonce = panel.commandNonce
+        payload.source = "panel"
+        svc.commandChannel.invoke(payload)
     }
 
     // ---- visual tree --------------------------------------------------------

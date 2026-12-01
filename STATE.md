@@ -9,7 +9,7 @@
 | Ветка | `fix/loadable-logic-layer` |
 | Каталог плагина | `contextual-launcher/` |
 | Entries | `service`, `overlay`, `bar-widget`, `panel` |
-| Harness | `tests/run.sh` — qmllint + инвариант темы + 69 проверок, 0 failed |
+| Harness | `tests/run.sh` — qmllint + инвариант темы + 72 проверки, 0 failed |
 
 ## Active work
 
@@ -17,7 +17,7 @@
 |---|---|---|---|
 | implementer | Валидные `js/*.js`, парсящийся `service.qml`, host-порт, commands слой | done | `fix/loadable-logic-layer` |
 | implementer | `overlay` / `panel` / `bar-widget`: квалификация, токены, фокус, hover | done | `fix/loadable-logic-layer` |
-| reviewer | QML + JS review, theme-tokens, main-thread | open | `fix/loadable-logic-layer` |
+| reviewer | QML + JS review, theme-tokens, main-thread | done (APPROVE, замечания закрыты) | `fix/loadable-logic-layer` |
 | qa | живой прогон требует Quickshell + Hyprland (в этой среде их нет) | blocked | — |
 
 ## Решения
@@ -37,9 +37,19 @@
 - Продуктовые документы (`docs/PRODUCT.md`, `docs/UX-SPEC.md`, `docs/DATA-CONTRACTS.md`) не менялись.
 - Приватность: `history` и раньше вырезал `clipboardText`/`selection`, а `lock` писал снимок как есть —
   то есть блокировка контекста клала буфер обмена на диск. Исправлено на уровне порта: sanitize-функции
-  больше не мутируют вход, `lockSnapshot` сохраняет и публикует уже очищенное предпочтение. Это
-  соответствие заявленному намерению канона, а не изменение продукта; в Noctalia ту же дыру нужно
-  закрыть отдельной задачей.
+  больше не мутируют вход, `lockSnapshot` сохраняет только очищенное предпочтение. Живую сессию Lock
+  не переписывает (UX-SPEC: «Lock writes a persistent preference; it does not rewrite the current
+  session snapshot mid-flight»): lock/unlock подменяют объект снапшота, но оставляют тот же `fields`,
+  поэтому `session.fields` и `session.snapshot.fields` — одно представление, и Context Mode не теряет
+  буфер сразу после Lock. Это соответствие канону, а не изменение продукта.
+- Тумблер `enableClipboard` — обещание, а не подсказка: при выключенном контексте адаптер, который всё
+  равно отдаёт `clipboardText`, не может протащить его в снапшот.
+- Страница настроек, панель и бар-виджет считают nonce каждый от своего нуля; сервис дедуплицирует
+  пары `(source, nonce)`, поэтому поверхности не гасят команды друг друга.
+- `host.enrich` получает копию карты контекста, а сервис публикует из неё новый снапшот: адаптер никогда
+  не мутирует опубликованный объект.
+- Одиночное действие «в полёте» не отменяемое (процесс уже запущен) — поле `cancellable` и недостижимая
+  ветка Escape удалены; workflow по-прежнему отменяется между шагами.
 
 ## Открыто (честно)
 
@@ -54,10 +64,11 @@
 
 ## Дальше
 
-1. reviewer: пройти diff (QML/JS, main-thread, токены, риски) перед merge.
-2. PR → merge → тег `v0.2.0` (тег `v0.1.0` не ставился — история репозитория начинается с 0.1.0 без тега).
-3. **Noctalia**: `lockSnapshot` пишет снимок в `locked.json` без очистки `clipboardText`/`selection` —
-   закрыть той же логикой (санитайз до записи), иначе приватность зависит от платформы.
-4. Quickshell-адаптер по `docs/INTEGRATION.md`: пул процессов с таймаутами, экстракторы, атомарная запись.
-5. Action Packs: источник паков + валидация + `packs.reload`.
-6. Task Handoff: реальная отправка провайдеру (отдельная задача, не в этом релизе).
+1. PR → merge → тег `v0.2.0` (тег `v0.1.0` не ставился — история репозитория начинается с 0.1.0 без тега).
+2. Quickshell-адаптер по `docs/INTEGRATION.md`: пул процессов с таймаутами, экстракторы, атомарная запись.
+3. Action Packs: источник паков + валидация + `packs.reload`.
+4. Task Handoff: реальная отправка провайдеру (отдельная задача, не в этом релизе).
+5. Настройки панели (`quickLimit`, `historyLimit`, `inboxLimit`, `enableClipboard`, `debug`) не
+   персистятся — в порту нет ключа настроек, значения сбрасываются при старте. Решить, канон это или нет
+   (в Noctalia они живут в `plugin.toml`), и либо добавить ключ `settings`, либо убрать обещание из UI.
+6. UI-переводы: `translations/en.json` никем не читается (ни одного `tr()`), поэтому строки захардкожены.

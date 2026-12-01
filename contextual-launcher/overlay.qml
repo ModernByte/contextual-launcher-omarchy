@@ -103,8 +103,9 @@ FocusScope {
     // ---- command channel ----------------------------------------------------
     // The ONLY way this file acts. The service ignores unknown/duplicate commands.
 
-    // Every command carries a nonce: the service drops a repeated one, so a key
-    // hold or a double click cannot execute the same action twice.
+    // Every command carries a nonce, keyed by source: a held key or a double
+    // click cannot execute the same action twice, and the palette, the panel
+    // and the bar widget cannot shadow each other.
     property int commandNonce: 0
 
     function send(cmd) {
@@ -116,6 +117,7 @@ FocusScope {
         }
         overlay.commandNonce = overlay.commandNonce + 1
         payload.nonce = overlay.commandNonce
+        payload.source = "overlay"
         svc.commandChannel.invoke(payload)
     }
 
@@ -344,8 +346,9 @@ FocusScope {
             if (current.runId) overlay.send({ action: "workflowCancel", runId: current.runId })
             return
         }
-        // An in-flight run that cannot be cancelled stays on screen.
-        if (overlay.runMode === "running" && !current.cancellable) return
+        // An in-flight action cannot be cancelled: the process is already spawned,
+// and pretending to stop it would be a lie. The modal waits for the result.
+        if (overlay.runMode === "running") return
         overlay.send({ action: "cancelRun" })
     }
 
@@ -387,7 +390,9 @@ FocusScope {
     function canCancelRun() {
         const current = overlay.run
         if (!current) return false
-        if (overlay.runMode === "running") return !!current.cancellable
+        // A single action's modal is dismissible, but the spawned process is
+        // not: it either already ran or is running. Only workflows cancel.
+        if (overlay.runMode === "running") return false
         if (overlay.runMode === "workflow") return !!current.canCancel
         return false
     }

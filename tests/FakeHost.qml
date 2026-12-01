@@ -20,6 +20,7 @@ CL.HostPort {
     property var liveDerived: null
     property bool reachable: true
     property bool enrichRuns: true
+    property int reads: 0
     property int clipboardReads: 0
     property int clipboardWrites: 0
     property bool deferSpawns: false
@@ -48,6 +49,8 @@ CL.HostPort {
         fake.liveDerived = fake.editorFlags
         fake.reachable = true
         fake.enrichRuns = true
+        fake.attached = true
+        fake.reads = 0
         fake.clipboardReads = 0
         fake.clipboardWrites = 0
         fake.deferSpawns = false
@@ -64,6 +67,7 @@ CL.HostPort {
     // ---- port ---------------------------------------------------------------
 
     function read(key) {
+        fake.reads += 1
         return fake.stored[key] !== undefined ? fake.stored[key] : null
     }
 

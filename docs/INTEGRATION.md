@@ -38,7 +38,9 @@ Consequences:
   universal commands.
 - The adapter is attached **after** the service completes, so `service.host`
   changing to a live adapter triggers `loadState()` + a live-context refresh.
-  Attaching late is normal and must never wipe the store.
+  Attaching late is normal and must never wipe the store. An adapter that is
+  handed over **detached** and flips `attached` later is handled too: the
+  service watches the property. The store is read once per attach.
 - The shell API is used in exactly one place, so a Quickshell upgrade touches
   one file.
 
@@ -69,7 +71,7 @@ Declared in `HostPort.qml`; the service calls only these members.
 | `copyText(text) -> bool` | Replace the clipboard contents. |
 | `clipboardText() -> string \| null` | Read the clipboard. Only called on summon and only when the user enabled clipboard context. |
 | `liveContext() -> { fields, derived } \| null` | Focused window snapshot; `null` when nothing is focused. Called on focus events. |
-| `enrich(fields, callback)` | Fill `project`, `file`, `url` (git root, terminal cwd, remote). Must be asynchronous; calls `callback()` when finished. |
+| `enrich(fields, callback)` | Fill `project`, `file`, `url` (git root, terminal cwd, remote). Must be asynchronous; calls `callback()` when finished. The service hands over a **copy** of the context map and publishes a fresh snapshot from it, so the adapter may mutate its argument freely. |
 | `pathExists(path) -> bool \| null` | `null` means "cannot tell". A lock is invalidated only by a proven absence. |
 | `spawn(request) -> bool` | Start a process or a terminal. `request = { argv, command, cwd, timeout, capture, terminal, onDone(exitCode, stdout, stderr) }`. |
 

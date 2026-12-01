@@ -236,6 +236,77 @@ TestCase {
         compare(fakeHost.clipboardReads, 2, "a refresh takes a new snapshot")
     }
 
+    // The clipboard switch is a promise: an adapter that reports a clipboard
+    // field anyway must not smuggle it into the snapshot.
+    function test_disabled_clipboard_setting_wins_over_the_adapter() {
+        reset()
+        fakeHost.clipboard = "FROM-ADAPTER"
+        var fields = {}
+        for (var name in fakeHost.editorFields) fields[name] = fakeHost.editorFields[name]
+        fields.clipboardText = {
+            value: "FROM-ADAPTER", source: "clipboard",
+            confidenceState: "verified", reason: null,
+        }
+        fakeHost.liveFields = fields
+
+        svc.enableClipboard = false
+        var session = summon()
+        compare(session.fields.clipboardText.value, null,
+                "a disabled switch hides the clipboard")
+        compare(session.fields.clipboardText.confidenceState, "unavailable")
+        compare(fakeHost.clipboardReads, 0, "and it is not even read")
+
+        svc.enableClipboard = true
+        svc.commandChannel.invoke({ action: "refresh" })
+        compare(svc.session.fields.clipboardText.value, "FROM-ADAPTER",
+                "the switch turns it back on")
+    }
+
+    // A workflow row has no action definition, so it cannot hold a pin: a
+    // refused pin must not burn a Ctrl+N slot.
+    function test_workflow_rows_cannot_take_a_pin_slot() {
+        reset()
+        summon()
+        svc.commandChannel.invoke({ action: "pin", actionId: "workflow.review-changes" })
+        var workflowRow = findRow(svc.actions.all, "workflow.review-changes")
+        verify(workflowRow !== null)
+        compare(workflowRow.pinned, false, "a workflow is never pinned")
+
+        svc.commandChannel.invoke({ action: "pin", actionId: "file.open" })
+        var row = findRow(svc.actions.all, "file.open")
+        verify(row !== null)
+        compare(row.pinned, true)
+        compare(row.stableShortcut, "Ctrl+1",
+                "the refused workflow pin did not take slot 1")
+    }
+
+    // The adapter object may arrive detached and become attached later; the
+    // service must load the store at that moment, exactly once.
+    function test_host_attaching_late_boots_the_service() {
+        fakeHost.reset()
+        fakeHost.attached = false
+        fakeHost.stored = { pins: '{"git.status":2}' }
+        svcLoader.active = false
+        svcLoader.active = true
+        wait(10)
+        svc.debug = false
+
+        compare(svc.status.state, "degraded", "a detached adapter is not a host")
+        compare(fakeHost.reads, 0, "nothing is read while it is detached")
+
+        fakeHost.attached = true
+        wait(10)
+        compare(svc.status.state, "healthy")
+        verify(fakeHost.reads > 0, "attaching reads the store")
+
+        var readsAfterBoot = fakeHost.reads
+        fakeHost.attached = false
+        fakeHost.attached = true
+        wait(10)
+        compare(fakeHost.reads, readsAfterBoot, "the store is read once per attach")
+        compare(svc.status.state, "healthy")
+    }
+
     // A stale Undo must not roll back a newer result.
     function test_undo_of_a_stale_run_is_ignored() {
         reset()
@@ -303,8 +374,8 @@ TestCase {
         compare(session.restored, true)
     }
 
-    // Persisted state must not carry what the product promises never to store:
-    // the clipboard and the selection are context, not data.
+    // Lock writes a preference, not a new context (UX-SPEC §States), so the
+    // live session keeps its fields while the stored preference is clean.
     function test_private_fields_are_never_persisted() {
         reset()
         fakeHost.clipboard = "hunter2 super secret"
@@ -315,13 +386,35 @@ TestCase {
         var locked = fakeHost.stored["locked"]
         verify(locked !== undefined, "the lock is persisted")
         verify(locked.indexOf("hunter2") === -1, "the clipboard never reaches the lock file")
-        compare(svc.session.fields.clipboardText.value, null, "and the published lock is clean too")
+        compare(svc.session.fields.clipboardText.value, "hunter2 super secret",
+                "Lock does not rewrite the live snapshot")
 
         var history = fakeHost.stored["history"]
         verify(history !== undefined)
         verify(history.indexOf("hunter2") === -1, "the clipboard never reaches the history file")
 
         svc.commandChannel.invoke({ action: "unlock" })
+        verify(svc.session.fields === svc.session.snapshot.fields,
+               "unlock keeps one view of the fields")
+        compare(svc.session.fields.clipboardText.value, "hunter2 super secret",
+                "unlock does not blank the live clipboard")
+
+        // Re-summoning restores the sanitized preference: the clipboard was
+        // never part of it.
+        svc.commandChannel.invoke({ action: "dismiss" })
+        summon()
+        svc.commandChannel.invoke({ action: "lock" })
+        svc.commandChannel.invoke({ action: "dismiss" })
+        var restored = summon()
+        compare(restored.locked, true)
+        compare(restored.fields.clipboardText.value, null,
+                "a restored lock carries no clipboard")
+
+        // A live session does show its clipboard; the inbox still must not.
+        svc.commandChannel.invoke({ action: "unlock" })
+        svc.commandChannel.invoke({ action: "dismiss" })
+        summon()
+        compare(svc.session.fields.clipboardText.value, "hunter2 super secret")
         svc.commandChannel.invoke({
             action: "execute", actionId: "inbox.capture",
             snapshotId: svc.session.snapshotId, forcePreview: false,
@@ -704,13 +797,22 @@ TestCase {
         reset()
         summon()
         var snapshotId = svc.session.snapshotId
-        svc.commandChannel.invoke({ action: "dismiss", nonce: "n-1" })
+        svc.commandChannel.invoke({ action: "dismiss", nonce: "n-1", source: "overlay" })
         compare(svc.session, null)
-        svc.commandChannel.invoke({ action: "summon", nonce: "n-1" })
+        svc.commandChannel.invoke({ action: "summon", nonce: "n-1", source: "overlay" })
         compare(svc.session, null, "a repeated nonce is dropped")
 
-        svc.commandChannel.invoke({ action: "summon", nonce: "n-2" })
+        svc.commandChannel.invoke({ action: "summon", nonce: "n-2", source: "overlay" })
         compare(svc.session.snapshotId !== snapshotId, true)
+
+        // Each entry counts from its own zero, so the guard is per source: the
+        // panel's nonce 1 must not be dropped because the overlay used 1.
+        svc.commandChannel.invoke({ action: "dismiss", nonce: 1, source: "overlay" })
+        compare(svc.session, null)
+        svc.commandChannel.invoke({ action: "summon", nonce: 1, source: "overlay" })
+        compare(svc.session, null, "the overlay's repeat is still dropped")
+        svc.commandChannel.invoke({ action: "summon", nonce: 1, source: "panel" })
+        verify(svc.session !== null, "another source may reuse a nonce")
     }
 
     function test_unknown_command_is_ignored() {

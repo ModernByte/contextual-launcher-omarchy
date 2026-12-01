@@ -40,9 +40,17 @@ Item {
                     + indicator.tokens.gap + indicator.tokens.paddingY * 2
 
     // The bar widget has exactly one command in its vocabulary.
+    property int commandNonce: 0
+
     function summon() {
         const svc = indicator.service
-        if (svc && svc.commandChannel) svc.commandChannel.invoke({ action: "summon" })
+        if (!svc || !svc.commandChannel) return
+        indicator.commandNonce = indicator.commandNonce + 1
+        svc.commandChannel.invoke({
+            action: "summon",
+            nonce: indicator.commandNonce,
+            source: "bar-widget",
+        })
     }
 
     Rectangle {
