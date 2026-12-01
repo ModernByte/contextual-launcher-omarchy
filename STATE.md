@@ -4,33 +4,53 @@
 
 | Поле | Значение |
 |------|----------|
-| Плагин | `0.1.0` |
-| Фаза | MVP (собран скелет плагина) |
-| Ветка | `main` |
+| Плагин | `0.2.0` |
+| Фаза | M4 (логика и сервис портированы), хост-адаптер не подключён |
+| Ветка | `fix/loadable-logic-layer` |
 | Каталог плагина | `contextual-launcher/` |
 | Entries | `service`, `overlay`, `bar-widget`, `panel` |
+| Harness | `tests/run.sh` — qmllint + инвариант темы + 63 проверки, 0 failed |
 
 ## Active work
 
 | Agent | Task | Status | Branch |
 |---|---|---|---|
-| implementer | MVP skeleton: manifest.json, service.qml, overlay.qml, bar-widget.qml, panel.qml, JS logic (context/actions/score/search/store) | done | `main` |
-| reviewer | QML + JS review, theme-tokens check, main-thread discipline | open | `main` |
-| qa | requires a real Quickshell / Omarchy host (no runtime here) | open | `main` |
+| implementer | Валидные `js/*.js`, парсящийся `service.qml`, host-порт, commands слой | done | `fix/loadable-logic-layer` |
+| implementer | `overlay` / `panel` / `bar-widget`: квалификация, токены, фокус, hover | done | `fix/loadable-logic-layer` |
+| reviewer | QML + JS review, theme-tokens, main-thread | open | `fix/loadable-logic-layer` |
+| qa | живой прогон требует Quickshell + Hyprland (в этой среде их нет) | blocked | — |
 
 ## Решения
 
-- Manifest entries и kind'и соответствуют `docs/PRODUCT-MAPPING.md` и `docs/ARCHITECTURE.md`.
-- Сервис — единственный владелец состояния и исполнения; UI (`overlay`, `bar-widget`, `panel`) только читает свойства и вызывает `service.commandChannel`.
-- Бизнес-логика в `js/` (ContextField, Snapshot, реестр действий, ранжирование, поиск, хранение) — перенесена с ноутал-реализации и адаптирована под JS/QML.
-- Цвета/шрифты/радиусы — placeholder с пометками `TODO-theme`; на хосте заменяются на theme-токены Omarchy (`quickshell-qml` навык).
-- Интеграция с композитором (Hyprland фокус/заголовок) — заглушка с пометкой `TODO`; требует привязки к актуальному API Omarchy.
+- `service.qml` — единственный владелец состояния, ранжирования, риска и исполнения. Публикует
+  `session` / `actions` / `run` / `status` / `live`; объекты всегда пересоздаются, чтобы биндинги срабатывали.
+- Доступ к миру — через инъектируемый порт `HostPort.qml` (storage, clipboard, compositor, spawn).
+  Благодаря этому сервис — чистый QtQuick: грузится, линтится и тестируется headless, а Quickshell-API
+  живёт в одном месте. Базовый класс — null object: без адаптера сервис деградирует, а не падает.
+- `js/commands.js` — чистые планы исполнения (plan/argv/stepPlan/outputLines). Единственный слой,
+  который реально что-то делает, остаётся в `service.qml`.
+- Отмена workflow: шаг «в полёте» не прерывается — прогон помечается `cancelled` и останавливается
+  после текущего шага, завершённые шаги показываются как есть, ничего не откатывается.
+- Завершённый/отменённый workflow публикуется как `result` с шагами: оверлей не может залипнуть на модалке.
+- Цвета — только `Theme.qml` (единственная точка `TODO-theme`), в entry-файлах литеральных цветов нет.
+  Это проверяется статически в `tests/run.sh`.
+- Продуктовые документы (`docs/PRODUCT.md`, `docs/UX-SPEC.md`, `docs/DATA-CONTRACTS.md`) не менялись.
+
+## Открыто (честно)
+
+| Что | Почему |
+|---|---|
+| Хост-адаптер | нет Quickshell/Hyprland/Omarchy в этой среде; референс в `docs/INTEGRATION.md` не запускался |
+| Экстракторы (git root, terminal cwd, remote) | зона адаптера; без них сервис честно отдаёт `no-context` |
+| `packs.reload` | реестры принимают паки, но источник паков и его валидация не портированы; мёртвая строка в списке хуже отсутствия |
+| Task Handoff delivery | сейчас только копирование payload в clipboard с Undo (как в Noctalia 0.12.0) |
+| Живая тема, multi-monitor, реальные side effects | требуют хоста |
+| Manifest / регистрация kind'ов | требует `omarchy plugin validate` на реальной системе |
 
 ## Дальше
 
-1. reviewer: одобрить скелет MVP (нет изменений продуктовой спеки).
-2. Проверить формат `manifest.json` и регистрацию kind'ов на реальном хосте Omarchy.
-3. Подключить сигналы фокуса/заголовка композитора в конвейер live-контекста сервиса.
-4. Реализовать экстракторы: terminal cwd, git root, проект, файл.
-5. Заменить placeholder-цвета на theme-токены Omarchy.
-6. Жёсткая приёмка: нет side effect в QML, нет синхронного git/сети в основном потоке.
+1. reviewer: пройти diff (QML/JS, main-thread, токены, риски) перед merge.
+2. PR → merge → тег `v0.2.0` (тег `v0.1.0` не ставился — история репозитория начинается с 0.1.0 без тега).
+3. Quickshell-адаптер по `docs/INTEGRATION.md`: пул процессов с таймаутами, экстракторы, атомарная запись.
+4. Action Packs: источник паков + валидация + `packs.reload`.
+5. Task Handoff: реальная отправка провайдеру (отдельная задача, не в этом релизе).

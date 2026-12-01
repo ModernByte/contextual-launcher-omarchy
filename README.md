@@ -2,11 +2,19 @@
 
 **Native context-aware action engine and command palette plugin**
 
-Version: 1.1.1-design  
+Version: 0.2.0 (plugin) / 1.1.1-design (this architecture document)  
 Target: Omarchy 4.x (Quattro) / Quickshell  
 License: MIT (recommended)
 
 Product behaviour (snapshot, modes, risk, workflows) is normative in [docs/PRODUCT.md](docs/PRODUCT.md) and [docs/UX-SPEC.md](docs/UX-SPEC.md). Omarchy hosting is in [PRODUCT-MAPPING.md](docs/PRODUCT-MAPPING.md). This file is the platform architecture.
+
+> **Status: the logic layer and the service are implemented and tested; no host
+> adapter ships yet.** `service.qml` runs headless against a fake host and the
+> whole state machine is covered by `tests/run.sh` (63 checks). There is no
+> Quickshell, Hyprland or Omarchy on the development machine, so the adapter in
+> [docs/INTEGRATION.md](docs/INTEGRATION.md) has never run and live QA (theme,
+> multi-monitor, real side effects) is still open. [STATE.md](STATE.md) lists
+> exactly what is and is not done.
 
 ---
 
@@ -47,7 +55,7 @@ contextual-launcher/                  # plugin id, e.g. io.github.user.contextua
 | Kind          | Role                                              |
 |---------------|---------------------------------------------------|
 | `service`     | Context collection, rule engine, state, execution |
-| `overlay`     | Primary | Primary contextual command palette experience     |
+| `overlay`     | Primary contextual command palette experience      |
 | `bar-widget`  | Compact indicator + quick access                  |
 | `panel`       | Full settings, rule editor, history, stats        |
 

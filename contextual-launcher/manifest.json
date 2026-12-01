@@ -1,7 +1,7 @@
 {
   "id": "ModernByte/contextual-launcher",
   "name": "Contextual Launcher",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Modern Byte",
   "license": "MIT",
   "description": "Context-aware command center: one overlay, a frozen context snapshot, ranked actions.",

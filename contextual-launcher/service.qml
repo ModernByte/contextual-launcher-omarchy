@@ -1,511 +1,1215 @@
-import QtQuick 2.15
+import QtQuick
+
+import "js/context.js" as Context
+import "js/actions.js" as Actions
+import "js/score.js" as Score
+import "js/workflow.js" as Workflow
+import "js/memory.js" as Memory
+import "js/history.js" as History
+import "js/inbox.js" as Inbox
+import "js/store.js" as Store
+import "js/commands.js" as Commands
 
 // Contextual Launcher — headless service (Omarchy / Quickshell port).
 //
-// Mirrors noctalia/service.luau. The ONLY entry that touches the compositor,
-// clipboard, processes, storage, and execution. UI entries read published
-// properties and send commands via `commandChannel`.
-// Normative: docs/DATA-CONTRACTS.md (execution API), docs/PRODUCT.md,
-// docs/UX-SPEC.md, docs/ARCHITECTURE.md (main-thread discipline).
+// Mirrors noctalia/service.luau. This is the ONLY component that owns state,
+// talks to the host, persists anything and executes anything. The UI entries
+// read the published properties below and act exclusively by sending commands
+// through `commandChannel`.
+//
+// Host access is an injected port (`host`), not an import: the service is pure
+// QtQuick, so it loads (and is testable) without Quickshell, and the adapter is
+// the only thing that has to know the shell API. Contract: docs/INTEGRATION.md.
+//
+// Normative: docs/DATA-CONTRACTS.md (Execution API), docs/ARCHITECTURE.md
+// (ownership, main-thread discipline), docs/UX-SPEC.md (states, copy).
 
 Item {
     id: service
 
-    property string pluginId: "ModernByte/contextual-launcher"
-    property string version: "0.1.0"
+    readonly property string pluginId: "ModernByte/contextual-launcher"
+    readonly property string pluginVersion: "0.2.0"
 
-    property var Context: Qt.createQmlObject('import "" "js/context.js" as Context; Context', service)
-    property var Actions: Qt.createQmlObject('import "" "js/actions.js" as Actions; Actions', service)
-    property var Score: Qt.createQmlObject('import "" "js/score.js" as Score; Score', service)
-    property var Search: Qt.createQmlObject('import "" "js/search.js" as Search; Search', service)
-    property var Store: Qt.createQmlObject('import "" "js/store.js" as Store; Store', service)
-
-    property var session: null
-    property var actions: null
-    property var live: null
-    property var run: { mode: "idle" }
-    property var status: { state: "healthy", reason: null }
+    // ---- settings (the panel writes these; the service re-publishes) -------
 
     property int quickLimit: 5
-    property bool enableClipboard: true
     property int historyLimit: 20
+    property int inboxLimit: 50
+    property bool enableClipboard: true
     property bool debug: false
 
-    var _seq = 0
-    var _lastCommandNonce = null
-    var _session = null
-    var _pendingRun = null
-    var _lastUndo = null
-    var _workflow = null
-    var _pins = {}
-    var _lockedPref = null
-    var _history = []
-    var _live = { fields: {}, derived: {}, updatedAt: 0 }
-    function publishRun(run) {
-        run.seq = nextSeq()
-        service.run = run
+    // ---- host port ---------------------------------------------------------
+    // Assigned by the shell adapter. When it is null the service still works;
+    // there is simply no compositor, no storage and no process to run, and the
+    // status says so instead of pretending (see noteMissingHost).
+
+    property HostPort host: null
+
+    // ---- published state (single writer: this service) --------------------
+    // Bindings on purpose: the UI can read the snapshot, the ranking and the
+    // run state but cannot mutate them (invariant 11).
+
+    readonly property var session: _session
+    readonly property var actions: _actions
+    readonly property var run: _run
+    readonly property var status: _status
+    readonly property var live: _live
+
+    // ---- internal state ----------------------------------------------------
+    // A QML object body cannot hold `var` declarations, so every mutable value
+    // is a property. A leading underscore marks it private to this file.
+    // Objects are always REPLACED, never mutated in place, so the published
+    // bindings above actually fire.
+
+    property var _session: null
+    property var _actions: null
+    property var _run: ({ mode: "idle" })
+    property var _status: ({ seq: 0, state: "healthy", reason: null })
+    property var _live: ({ seq: 0, takenAt: 0, header: null, headerText: "", fields: null, derived: null })
+
+    property var _pins: ({})
+    property var _memory: null
+    property var _history: []
+    property var _inbox: []
+    property var _lockedPref: null
+
+    property var _pendingRun: null
+    property var _workflow: null
+    property var _lastUndo: null
+    property var _lastCommandNonce: null
+
+    property int _seq: 0
+    property bool _hostWarned: false
+
+    // ---- command channel (UI -> service; the service is the only actor) ----
+
+    readonly property QtObject commandChannel: QtObject {
+        function invoke(cmd) {
+            service.invokeCommand(cmd)
+        }
     }
 
-    function publishSession() {
-        if (!_session) { service.session = null; return }
-        var snap = _session.snapshot
-        service.session = {
+    // Safety net: a host that never calls back must not leave the overlay
+    // stuck in "running" forever.
+    Timer {
+        id: runTimer
+        repeat: false
+        property var onTimeout: null
+        onTriggered: {
+            let cb = runTimer.onTimeout
+            runTimer.onTimeout = null
+            if (cb) cb()
+        }
+    }
+
+    // ---- utilities ---------------------------------------------------------
+
+    function nextSeq() {
+        _seq += 1
+        return _seq
+    }
+
+    function nowMs() {
+        return Date.now()
+    }
+
+    function log(message) {
+        if (debug) console.log("contextual-launcher: " + String(message))
+    }
+
+    function clampInt(value, low, high, fallback) {
+        let n = Number(value)
+        if (!isFinite(n)) return fallback
+        n = Math.floor(n)
+        if (n < low) return low
+        if (n > high) return high
+        return n
+    }
+
+    function shallowCopy(source) {
+        let out = {}
+        for (let key in source) {
+            if (source.hasOwnProperty(key)) out[key] = source[key]
+        }
+        return out
+    }
+
+    // ---- host port (null-object behaviour when no adapter is attached) -----
+
+    function hostAvailable() {
+        return host !== null && host !== undefined && host.attached === true
+    }
+
+    function hostRead(key) {
+        if (!hostAvailable()) return null
+        let text = host.read(key)
+        return text === undefined ? null : text
+    }
+
+    function hostWrite(key, text) {
+        if (!hostAvailable()) return false
+        return host.write(key, text) === true
+    }
+
+    function hostErase(key) {
+        if (hostAvailable()) host.erase(key)
+    }
+
+    function hostCopy(text) {
+        if (!hostAvailable()) return false
+        return host.copyText(text) === true
+    }
+
+    // Clipboard is context only when the user asked for it; the value is read
+    // on summon, never stored (docs/PRODUCT.md, privacy rules).
+    function hostClipboard() {
+        if (!hostAvailable() || !enableClipboard) return null
+        let text = host.clipboardText()
+        return text === undefined ? null : text
+    }
+
+    function hostSpawn(request) {
+        if (!hostAvailable()) {
+            if (request && typeof request.onDone === "function") {
+                request.onDone(-1, "", "Host adapter not attached")
+            }
+            return false
+        }
+        return host.spawn(request) === true
+    }
+
+    function hostPathExists(path) {
+        if (!hostAvailable()) return null
+        let result = host.pathExists(path)
+        return result === undefined ? null : result
+    }
+
+    // One warning, not one per call.
+    function noteMissingHost() {
+        if (_hostWarned) return
+        _hostWarned = true
+        publishStatus("degraded", "Host adapter not attached")
+        log("no host adapter: compositor, storage and execution are unavailable")
+    }
+
+    // ---- live context ------------------------------------------------------
+
+    // Focus events only ever touch the LIVE context. The session snapshot stays
+    // frozen until the user asks for a refresh (invariant 1).
+    function refreshLive() {
+        let next = null
+        if (hostAvailable()) {
+            let live = host.liveContext()
+            if (live && live.fields) next = live
+        } else {
+            noteMissingHost()
+        }
+
+        if (next === null) {
+            let empty = Context.emptyFields()
+            _live = {
+                seq: nextSeq(),
+                takenAt: nowMs(),
+                header: Context.header({ fields: empty }),
+                headerText: Context.header({ fields: empty }).text,
+                fields: empty,
+                derived: Context.deriveFlags(null),
+            }
+            return _live
+        }
+
+        let fields = Context.deepCopyFields(next.fields)
+        if (enableClipboard) {
+            let clip = hostClipboard()
+            fields.clipboardText = (clip !== null && clip !== "")
+                ? Context.field(clip, "clipboard", "verified", null)
+                : Context.unavailable("clipboard empty", "clipboard")
+        }
+
+        let head = Context.header({ fields: fields })
+        _live = {
             seq: nextSeq(),
+            takenAt: nowMs(),
+            header: head,
+            headerText: head.text,
+            fields: fields,
+            derived: Context.deepCopyFlags(next.derived || Context.deriveFlags(null)),
+        }
+        return _live
+    }
+
+    // Extractors (git root, terminal cwd, project name) spawn processes: they
+    // are host work, run off the UI path, and never block the overlay from
+    // opening with base context.
+    function enrich(fields, done) {
+        if (!hostAvailable() || typeof host.enrich !== "function") {
+            if (done) done()
+            return
+        }
+        host.enrich(fields, function () {
+            if (done) done()
+        })
+    }
+
+    // ---- publishing --------------------------------------------------------
+
+    function publishStatus(state, reason) {
+        _status = { seq: nextSeq(), state: state, reason: reason || null }
+    }
+
+    function publishRun(payload) {
+        payload.seq = nextSeq()
+        _run = payload
+    }
+
+    function idleRun() {
+        publishRun({ mode: "idle" })
+    }
+
+    function sessionPayload(snap, status, invalidReason, diff, restored, seq) {
+        let head = Context.header(snap)
+        return {
+            seq: seq || nextSeq(),
+            snapshot: snap,
             snapshotId: snap.id,
             takenAt: snap.takenAt,
-            status: _session.status,
-            locked: snap.locked,
-            invalidReason: _session.invalidReason,
-            header: Context.header(snap),
+            status: status,
+            locked: !!snap.locked,
+            invalidReason: invalidReason || null,
+            header: head,
+            headerText: head.text,
             fields: snap.fields,
             derived: snap.derived,
-            diff: _session.diff,
-            restored: _session.restored,
+            diff: diff || null,
+            restored: restored === true,
         }
+    }
+
+    // Replace the session and re-rank: never mutate a published object.
+    function setSession(next) {
+        _session = next
+    }
+
+    function patchSession(patch) {
+        if (!_session) return
+        let next = shallowCopy(_session)
+        for (let key in patch) {
+            if (patch.hasOwnProperty(key)) next[key] = patch[key]
+        }
+        next.seq = nextSeq()
+        _session = next
     }
 
     function publishActions() {
-        if (!_session) { service.actions = null; return }
-        var cands = Score.candidates(_session.snapshot, _pins)
-        var filtered = []
-        for (var i = 0; i < cands.length; i++) {
-            var c = cands[i]
-            var hide = (c.actionId === "context.lock" && _session.snapshot.locked) ||
-                       (c.actionId === "context.unlock" && !_session.snapshot.locked)
-            if (!hide) filtered.push(c)
+        if (!_session) {
+            _actions = null
+            return
         }
-        cands = filtered
+        let snap = _session.snapshot
+        let cands = Score.candidates(snap, _pins, _memory)
+
+        // Lock and unlock are exclusive: only the one that applies is offered.
+        let visible = []
+        for (let i = 0; i < cands.length; i++) {
+            let candidate = cands[i]
+            if (candidate.actionId === "context.lock" && snap.locked) continue
+            if (candidate.actionId === "context.unlock" && !snap.locked) continue
+            visible.push(candidate)
+        }
+
+        // A stale lock cannot act on the frozen context: offer only what works
+        // without it, so the overlay is never a dead list (invariant 10).
         if (_session.status === "stale") {
-            var universal = []
-            for (var i = 0; i < cands.length; i++) {
-                var def = Actions.get(cands[i].actionId)
-                if (def && def.requiredContext && def.requiredContext.length === 0)
-                    universal.push(cands[i])
+            let universal = []
+            for (let j = 0; j < visible.length; j++) {
+                let def = Actions.get(visible[j].actionId)
+                if (def && (def.requiredContext || []).length === 0) universal.push(visible[j])
             }
-            cands = universal
+            visible = universal
         }
-        service.actions = {
+
+        _actions = {
             seq: nextSeq(),
-            snapshotId: _session.snapshot.id,
-            quick: Score.quick(cands, service.quickLimit),
-            all: cands,
+            snapshotId: snap.id,
+            quick: Score.quick(visible, quickLimit),
+            all: visible,
         }
     }
 
-    function publishLive() {
-        service.live = {
-            seq: nextSeq(),
-            takenAt: _live.updatedAt,
-            header: Context.header({ fields: _live.fields, derived: _live.derived }),
-            fields: _live.fields,
-            derived: _live.derived,
-        }
+    // ---- persistence -------------------------------------------------------
+
+    function keyLimit(key) {
+        if (key === "history") return historyLimit
+        if (key === "inbox") return inboxLimit
+        return 0
     }
 
-    // ---- session lifecycle ----
+    // One write path: sanitize, serialize, hand to the host. An unwritable
+    // store is reported to the caller, never silently swallowed.
+    function saveKey(key, value) {
+        let sanitized = Store.sanitizeKey(key, value, keyLimit(key))
+        let text = Store.stringify(sanitized)
+        if (text === null) return false
+        return hostWrite(key, text)
+    }
+
+    function loadState() {
+        _pins = Store.sanitizePins(Store.parse(hostRead("pins"), {}))
+        _lockedPref = Store.sanitizeLocked(Store.parse(hostRead("locked"), null))
+        _history = Store.sanitizeHistory(Store.parse(hostRead("history"), []), historyLimit)
+        _inbox = Store.sanitizeInbox(Store.parse(hostRead("inbox"), []), inboxLimit)
+        _memory = Store.sanitizeMemory(Store.parse(hostRead("memory"), null))
+        log("state loaded: " + String(Object.keys(_pins).length) + " pins, "
+            + String(_history.length) + " situations, " + String(_inbox.length) + " inbox items")
+    }
+
+    // ---- session lifecycle -------------------------------------------------
+
+    function buildSnapshot() {
+        let live = refreshLive()
+        let snap = {
+            id: "snap-" + String(nowMs()) + "-" + String(nextSeq()),
+            takenAt: nowMs(),
+            locked: false,
+            fields: Context.deepCopyFields(live.fields),
+            derived: Context.deepCopyFlags(live.derived),
+        }
+        return snap
+    }
 
     function summon() {
-        var snap
-        var statusState = "loading"
-        var invalidReason = null
-
-        if (_lockedPref && _lockedPref.snapshot) {
-            snap = JSON.parse(JSON.stringify(_lockedPref.snapshot))
-            snap.locked = true
-            var valid = validateLocked(snap)
-            if (valid.valid) { statusState = "ready" }
-            else { statusState = "stale"; invalidReason = valid.reason }
-        } else {
-            snap = {
-                id: "snap-" + Date.now() + "-" + nextSeq(),
-                takenAt: Date.now(),
-                locked: false,
-                fields: Context.deepCopyFields(_live.fields),
-                derived: Context.deepCopyFlags(_live.derived),
-            }
-        }
-
-        _session = { snapshot: snap, status: statusState, invalidReason: invalidReason }
         _pendingRun = null
-        _lastUndo = null
         _workflow = null
+        _lastUndo = null
 
-        publishSession()
-        publishActions()
-        publishRun({ mode: "idle" })
+        let locked = (_lockedPref && _lockedPref.snapshot) ? _lockedPref.snapshot : null
+        let snap = null
+        let statusState = "loading"
+        let invalidReason = null
+        let restored = false
 
-        if (statusState === "loading") {
-            enrich(snap.fields, function () {
-                if (!_session || _session.snapshot.id !== snap.id) return
-                _session.status = Context.hasContext(snap) ? "ready" : "no-context"
-                _session.diff = rememberSnapshot(snap)
-                publishSession()
-                publishActions()
-            })
+        if (locked) {
+            snap = Context.deepCopySnapshot(locked)
+            snap.locked = true
+            restored = true
+            let valid = validateLocked(snap)
+            if (valid.valid) {
+                statusState = "ready"
+            } else {
+                statusState = "stale"
+                invalidReason = valid.reason
+            }
+        } else {
+            snap = buildSnapshot()
+            statusState = "loading"
         }
+
+        setSession(sessionPayload(snap, statusState, invalidReason, null, restored, 0))
+        publishActions()
+        idleRun()
+        log("summon " + snap.id + " (" + statusState + ")")
+
+        if (statusState === "loading") enrichSnapshot(snap)
     }
 
     function dismiss() {
         _session = null
+        _actions = null
         _pendingRun = null
-        _lastUndo = null
         _workflow = null
-        service.session = null
-        service.actions = null
-        publishRun({ mode: "idle" })
+        _lastUndo = null
+        idleRun()
+        log("dismiss")
+    }
+
+    function enrichSnapshot(snap) {
+        enrich(snap.fields, function () {
+            if (!_session || _session.snapshotId !== snap.id) return
+            let statusState = Context.hasContext(snap) ? "ready" : "no-context"
+            let diff = rememberSnapshot(snap)
+            patchSession({
+                status: statusState,
+                header: Context.header(snap),
+                headerText: Context.header(snap).text,
+                fields: snap.fields,
+                diff: diff,
+                invalidReason: null,
+            })
+            publishActions()
+            log("enriched " + snap.id + " (" + statusState + ")")
+        })
     }
 
     function refreshSnapshot() {
-        if (!_session) { summon(); return }
+        if (!_session) {
+            summon()
+            return
+        }
         if (_session.snapshot.locked) {
-            var valid = validateLocked(_session.snapshot)
-            _session.status = valid.valid ? "ready" : "stale"
-            _session.invalidReason = valid.valid ? null : valid.reason
-            publishSession()
+            // A lock is a preference, not a time machine: re-validate it
+            // instead of silently acting on a vanished project.
+            let valid = validateLocked(_session.snapshot)
+            patchSession({
+                status: valid.valid ? "ready" : "stale",
+                invalidReason: valid.valid ? null : valid.reason,
+            })
             publishActions()
             return
         }
-        var snap = {
-            id: "snap-" + Date.now() + "-" + nextSeq(),
-            takenAt: Date.now(),
-            locked: false,
-            fields: Context.deepCopyFields(_live.fields),
-            derived: Context.deepCopyFlags(_live.derived),
-        }
-        _session = { snapshot: snap, status: "loading", invalidReason: null }
         _pendingRun = null
         _workflow = null
-        publishSession()
+        let snap = buildSnapshot()
+        setSession(sessionPayload(snap, "loading", null, null, false, 0))
         publishActions()
-        enrich(snap.fields, function () {
-            if (!_session || _session.snapshot.id !== snap.id) return
-            _session.status = Context.hasContext(snap) ? "ready" : "no-context"
-            _session.diff = rememberSnapshot(snap)
-            publishSession()
-            publishActions()
-        })
+        idleRun()
+        enrichSnapshot(snap)
     }
 
     function lockSnapshot() {
         if (!_session) return
-        _session.snapshot.locked = true
+        let snap = Context.deepCopySnapshot(_session.snapshot)
+        snap.locked = true
         _lockedPref = {
-            snapshot: JSON.parse(JSON.stringify(_session.snapshot)),
-            lockedAt: Date.now(),
+            snapshot: snap,
+            lockedAt: nowMs(),
             valid: _session.status !== "stale",
             invalidReason: _session.invalidReason,
         }
-        Store.saveLocked(_lockedPref)
-        publishSession()
+        saveKey("locked", _lockedPref)
+        patchSession({
+            snapshot: snap,
+            locked: true,
+            status: _session.status === "stale" ? "stale" : "ready",
+        })
         publishActions()
+        log("context locked")
     }
 
     function unlockSnapshot() {
         _lockedPref = null
-        Store.clearLocked()
-        if (_session) _session.snapshot.locked = false
-        publishSession()
+        hostErase("locked")
+        if (_session) {
+            let snap = Context.deepCopySnapshot(_session.snapshot)
+            snap.locked = false
+            patchSession({
+                snapshot: snap,
+                locked: false,
+                status: Context.hasContext(snap) ? "ready" : "no-context",
+                invalidReason: null,
+            })
+        }
         publishActions()
+        log("context unlocked")
     }
 
+    // Unknown is not "gone": a lock is only invalidated when the host can
+    // prove the project or the file disappeared.
     function validateLocked(snap) {
-        return { valid: true, reason: null }
+        return Context.validateLocked(snap, function (path) {
+            let exists = hostPathExists(path)
+            return exists === null ? true : exists === true
+        })
     }
-    var _liveKey = null
-    var _compositor = null
 
-    function nextSeq() { _seq++; return _seq }
-    function log(msg) { if (debug) console.log("contextual: " + msg) }
+    // ---- execution: risk policy first, side effects never ------------------
 
-    function publishStatus(state, reason) {
-        status = { seq: nextSeq(), state: state, reason: reason }
+    function failRun(actionId, title, lines) {
+        _pendingRun = null
+        publishRun({
+            mode: "error",
+            runId: null,
+            actionId: actionId,
+            title: title,
+            lines: lines || [],
+            message: (lines && lines.length > 0) ? String(lines[0]) : null,
+        })
     }
-    // ---- execution path ----
 
     function executeAction(actionId, snapshotId, forcePreview) {
         if (!_session) {
-            service.run = { mode: "error", actionId: actionId,
-                title: "Context not ready",
-                lines: ["Reopen the overlay to take a snapshot."] }
+            failRun(actionId, "Context not ready", ["Summon the overlay to take a snapshot."])
             return
         }
-        if (snapshotId !== _session.snapshot.id) {
-            service.run = { mode: "error", actionId: actionId,
-                title: "Context changed", lines: ["Refresh and try again."] }
+        if (snapshotId !== _session.snapshotId) {
+            failRun(actionId, "Context changed", ["Refresh and try again."])
             return
         }
-        var def = Actions.get(actionId)
+        let def = Actions.get(actionId)
         if (!def) {
-            service.run = { mode: "error", actionId: actionId,
-                title: "Unknown action", lines: [] }
+            failRun(actionId, "Unknown action", ["No such action: " + String(actionId)])
             return
         }
-        if (_session.status === "stale" && def.requiredContext &&
-            def.requiredContext.length > 0) {
-            service.run = { mode: "error", actionId: actionId, title: def.label,
-                lines: [_session.invalidReason || "The locked context is no longer valid."] }
+        let required = def.requiredContext || []
+        if (_session.status === "stale" && required.length > 0) {
+            failRun(actionId, def.label, [_session.invalidReason || "The locked context is no longer valid."])
             return
         }
-        var missing = null
-        for (var i = 0; i < (def.requiredContext || []).length; i++) {
-            if (!Context.available(_session.snapshot.fields[def.requiredContext[i]])) {
-                missing = def.requiredContext[i]; break
+        for (let i = 0; i < required.length; i++) {
+            if (!Context.available(_session.fields[required[i]])) {
+                failRun(actionId, def.label, ["Missing context: " + required[i]])
+                return
             }
         }
-        if (missing) {
-            service.run = { mode: "error", actionId: actionId, title: def.label,
-                lines: ["Missing context: " + missing] }
-            return
-        }
 
-        var runId = "run-" + Date.now() + "-" + nextSeq()
+        let runId = "run-" + String(nowMs()) + "-" + String(nextSeq())
 
-        if (Actions.needsPreview(def, forcePreview)) {
-            var preview = Actions.preview(def, _session.snapshot)
-            _pendingRun = { runId: runId, actionId: def.id, def: def, snap: _session.snapshot }
-            service.run = {
-                mode: "preview", runId: runId, actionId: def.id,
-                title: preview.title, riskLevel: preview.riskLevel,
-                lines: preview.lines, included: preview.included,
-                excluded: preview.excluded, supportsUndo: preview.supportsUndo,
+        // `forcePreview` can only ADD a confirmation. There is deliberately no
+        // argument that skips one, so no caller can talk the service out of a
+        // Modify/External/Critical preview.
+        if (Actions.needsPreview(def, forcePreview === true)) {
+            let preview = Actions.preview(def, _session.snapshot)
+            _pendingRun = { runId: runId, def: def, snap: _session.snapshot }
+            _workflow = null
+            publishRun({
+                mode: "preview",
+                runId: runId,
+                actionId: def.id,
+                title: preview.title,
+                riskLevel: preview.riskLevel,
+                lines: preview.lines,
+                included: preview.included,
+                excluded: preview.excluded,
+                supportsUndo: preview.supportsUndo === true,
                 confirmLabel: preview.confirmLabel,
-            }
+            })
             return
         }
         runNow(def, _session.snapshot, runId)
     }
 
     function confirmRun(runId) {
+        if (_workflow && _workflow.runId === runId) {
+            confirmWorkflowStep(runId)
+            return
+        }
         if (!_pendingRun || _pendingRun.runId !== runId) return
-        var pending = _pendingRun
+        let pending = _pendingRun
         _pendingRun = null
         runNow(pending.def, pending.snap, pending.runId)
     }
 
     function cancelRun() {
-        _pendingRun = null
-        service.run = { mode: "idle" }
+        if (_pendingRun) {
+            _pendingRun = null
+            idleRun()
+            return
+        }
+        // Cancel on a workflow step prompt ends the run; in-flight steps are
+        // stopped through workflowCancel so completed steps stay visible.
+        if (_workflow && _run.mode === "workflow-preview") {
+            finalizeWorkflow(true)
+            return
+        }
+        if (_workflow) return
+        if (_run.mode !== "idle") idleRun()
     }
 
     function undoRun(runId) {
-        if (!_lastUndo) { service.run = { mode: "idle" }; return }
-        _lastUndo()
+        if (!_lastUndo) {
+            idleRun()
+            return
+        }
+        let undo = _lastUndo
         _lastUndo = null
-        service.run = { mode: "result", runId: runId, title: "Undo", ok: true,
-            lines: ["Restored the previous state."], canUndo: false }
+        undo()
+        publishRun({
+            mode: "result",
+            runId: runId,
+            title: "Undo",
+            ok: true,
+            lines: ["Restored the previous state."],
+            canUndo: false,
+        })
     }
 
     function runNow(def, snap, runId) {
-        if (def.id === "context.refresh") { refreshSnapshot(); service.run = { mode: "idle" }; return }
-        if (def.id === "context.lock") { lockSnapshot(); service.run = { mode: "idle" }; return }
-        if (def.id === "context.unlock") { unlockSnapshot(); service.run = { mode: "idle" }; return }
-        if (def.id === "memory.reset") {
-            Store.clearMemory()
-            publishActions()
-            service.run = { mode: "result", runId: runId, actionId: def.id, title: def.label,
-                ok: true, lines: ["Action memory cleared"], canUndo: false }
+        if (def.id === "context.refresh") {
+            refreshSnapshot()
+            idleRun()
             return
         }
-        service.run = { mode: "running", runId: runId, actionId: def.id, title: def.label }
-        execute(def.id, snap, function (result) {
+        if (def.id === "context.lock") {
+            lockSnapshot()
+            idleRun()
+            return
+        }
+        if (def.id === "context.unlock") {
+            unlockSnapshot()
+            idleRun()
+            return
+        }
+        if (def.id === "memory.reset") {
+            resetMemory(runId)
+            return
+        }
+
+        publishRun({
+            mode: "running",
+            runId: runId,
+            actionId: def.id,
+            title: def.label,
+            riskLevel: def.riskLevel,
+            lines: [],
+            cancellable: false,
+        })
+
+        let plan = Commands.plan(def.id, snap)
+        execPlan(plan, snap, function (result) {
+            if (result.ok && Memory.trackable(def.id)) rememberUsage(snap, def.id)
+            _lastUndo = result.undo || null
             if (result.ok) {
-                _lastUndo = result.undo
-                service.run = { mode: "result", runId: runId, actionId: def.id, title: def.label,
-                    ok: true, lines: result.lines || [], canUndo: !!result.undo }
+                publishRun({
+                    mode: "result",
+                    runId: runId,
+                    actionId: def.id,
+                    title: def.label,
+                    ok: true,
+                    lines: result.lines || [],
+                    canUndo: !!result.undo,
+                })
             } else {
-                service.run = { mode: "error", runId: runId, actionId: def.id, title: def.label,
-                    lines: result.lines || [], message: result.message }
+                publishRun({
+                    mode: "error",
+                    runId: runId,
+                    actionId: def.id,
+                    title: def.label,
+                    lines: result.lines || [],
+                    message: result.message || null,
+                })
             }
         })
     }
 
-    function execute(actionId, snap, callback) {
-        switch (actionId) {
-            case "context.refresh": callback({ ok: true, lines: ["Context refreshed"] }); return
-            case "context.lock": callback({ ok: true, lines: ["Context locked"] }); return
-            case "context.unlock": callback({ ok: true, lines: ["Context unlocked"] }); return
-            case "memory.reset": callback({ ok: true, lines: ["Action memory cleared"] }); return
-            case "file.copy-path": {
-                var f = snap.fields.file
-                var val = Context.available(f) ? f.value : ""
-                callback({ ok: !!val,
-                    lines: [val ? ("Copied: " + val) : ("Nothing to copy")],
-                    undo: function () {} }); return
+    // ---- plan execution (the only place that calls the host to act) --------
+
+    function execPlan(plan, snap, callback) {
+        if (!plan) {
+            callback({ ok: false, lines: [], message: "Nothing to run" })
+            return
+        }
+        if (plan.kind === "missing" || plan.kind === "unsupported") {
+            callback({ ok: false, lines: [plan.message], message: plan.message })
+            return
+        }
+        if (plan.kind === "copy") return copyText(plan.text, plan.label, callback)
+        if (plan.kind === "inbox") return captureInbox(snap, callback)
+        if (plan.kind === "handoff") return copyHandoff(plan.intent, snap, callback)
+        if (plan.kind === "detach") return detach(plan, callback)
+        if (plan.kind === "terminal") return openTerminal(plan, callback)
+        if (plan.kind === "remote") return openRemote(plan, callback)
+        if (plan.kind === "exec") return runCaptured(plan, callback)
+        callback({ ok: false, lines: [], message: "Unknown plan: " + String(plan.kind) })
+    }
+
+    // Copy is undoable when the previous clipboard content is known: Undo puts
+    // the user's buffer back instead of leaving the overlay's text in it.
+    function copyText(text, label, callback) {
+        if (!text) {
+            callback({ ok: false, lines: ["Nothing to copy"] })
+            return
+        }
+        let previous = hostClipboard()
+        let ok = hostCopy(text)
+        let undo = null
+        if (ok && previous !== null && previous !== text) {
+            undo = function () {
+                hostCopy(previous)
             }
-            case "terminal.open": {
-                var p = snap.fields.project
-                var val = Context.available(p) ? p.value : ""
-                callback({ ok: !!val,
-                    lines: [val ? ("Terminal at " + val) : ("No project")] }); return
-            }
-            case "file.open": {
-                var f2 = snap.fields.file
-                var v2 = Context.available(f2) ? f2.value : ""
-                callback({ ok: !!v2,
-                    lines: [v2 ? ("Opened: " + v2) : ("No file")] }); return
-            }
-            case "git.open-remote": {
-                var p3 = snap.fields.project
-                var v3 = Context.available(p3) ? p3.value : ""
-                callback({ ok: !!v3,
-                    lines: [v3 ? ("Open " + v3 + " on GitHub") : ("No project")] }); return
-            }
-            case "git.status": {
-                var p4 = snap.fields.project
-                var v4 = Context.available(p4) ? p4.value : ""
-                callback({ ok: !!v4,
-                    lines: [v4 ? ("git status: " + v4) : ("No project")] }); return
-            }
-            case "agent.explain":
-            case "agent.send":
-                callback({ ok: true, lines: ["Sent to agent (placeholder)"] }); return
-            case "inbox.capture":
-                callback({ ok: true, lines: ["Captured to Inbox"] }); return
-            case "git.push":
-                callback({ ok: true, lines: ["Push placeholder"] }); return
-            default:
-                callback({ ok: false, message: "Not implemented: " + actionId })
+        }
+        callback({
+            ok: ok,
+            lines: [ok ? (label || ("Copied: " + text)) : "Could not copy to the clipboard"],
+            undo: undo,
+        })
+    }
+
+    function detach(plan, callback) {
+        let launched = hostSpawn({
+            argv: plan.argv,
+            cwd: null,
+            timeout: 0,
+            capture: false,
+            terminal: false,
+            onDone: function () {},
+        })
+        callback({
+            ok: launched,
+            lines: [launched ? (plan.label || "Launched") : ("Could not launch " + String(plan.argv[0]))],
+        })
+    }
+
+    function openTerminal(plan, callback) {
+        let launched = hostSpawn({
+            argv: plan.argv || [],
+            command: plan.command || null,
+            cwd: null,
+            timeout: 0,
+            capture: false,
+            terminal: true,
+            onDone: function () {},
+        })
+        callback({
+            ok: launched,
+            lines: [launched ? (plan.label || "Opened terminal") : "Could not open a terminal"],
+        })
+    }
+
+    function runCaptured(plan, callback) {
+        let finished = false
+        let finish = function (result) {
+            if (finished) return
+            finished = true
+            runTimer.stop()
+            runTimer.onTimeout = null
+            callback(result)
+        }
+
+        runTimer.interval = (plan.timeout || 30000) + 2000
+        runTimer.onTimeout = function () {
+            finish({ ok: false, lines: ["Command timed out"], message: "Command timed out" })
+        }
+        runTimer.restart()
+
+        let started = hostSpawn({
+            argv: plan.argv,
+            cwd: null,
+            timeout: plan.timeout,
+            capture: true,
+            terminal: false,
+            onDone: function (exitCode, stdout, stderr) {
+                finish(Commands.outputLines(plan, exitCode, stdout, stderr))
+            },
+        })
+
+        if (!started && !finished) {
+            finish({
+                ok: false,
+                lines: ["Could not start " + String(plan.argv[0])],
+                message: "Could not start the command",
+            })
         }
     }
 
-    function togglePin(actionId) {
-        if (_pins[actionId] !== undefined) { delete _pins[actionId] }
-        else {
-            var used = {}
-            for (var k in _pins) used[_pins[k]] = true
-            var free = null
-            for (var s = 1; s <= 5; s++) { if (!used[s]) { free = s; break } }
-            if (free === null) { log("pin slots full"); return }
-            _pins[actionId] = free
+    function openRemote(plan, callback) {
+        let finished = false
+        let started = hostSpawn({
+            argv: plan.argv,
+            cwd: null,
+            timeout: plan.timeout,
+            capture: true,
+            terminal: false,
+            onDone: function (exitCode, stdout) {
+                if (finished) return
+                finished = true
+                let remote = exitCode === 0 ? Context.normalizeRemote(Context.trim(stdout)) : null
+                if (!remote) {
+                    callback({ ok: false, lines: ["No origin remote in this project"] })
+                    return
+                }
+                let launched = hostSpawn({
+                    argv: ["xdg-open", remote],
+                    cwd: null,
+                    timeout: 0,
+                    capture: false,
+                    terminal: false,
+                    onDone: function () {},
+                })
+                callback({ ok: launched, lines: [remote] })
+            },
+        })
+        if (!started && !finished) {
+            callback({ ok: false, lines: ["Could not read the origin remote"] })
         }
-        Store.savePins(_pins)
+    }
+
+    function captureInbox(snap, callback) {
+        let captured = Inbox.item(snap)
+        let next = Inbox.push(_inbox, captured, inboxLimit)
+        let saved = saveKey("inbox", next)
+        if (saved) _inbox = next
+        let undo = null
+        if (saved) {
+            undo = function () {
+                _inbox = Inbox.remove(_inbox, captured.id)
+                saveKey("inbox", _inbox)
+            }
+        }
+        callback({
+            ok: saved,
+            lines: [
+                saved ? "Captured to Inbox" : "Could not save to the Inbox",
+                Inbox.label(captured),
+            ],
+            undo: undo,
+        })
+    }
+
+    function copyHandoff(intent, snap, callback) {
+        let def = Actions.get(intent === "explain" ? "agent.explain" : "agent.send")
+        let payload = Actions.handoff(def, snap)
+        let previous = hostClipboard()
+        let ok = hostCopy(payload.text)
+        let undo = null
+        if (ok && previous !== null) {
+            undo = function () {
+                hostCopy(previous)
+            }
+        }
+        callback({
+            ok: ok,
+            lines: ok
+                ? ["Task Handoff copied", "Paste it into your agent"]
+                : ["Could not copy the Task Handoff"],
+            undo: undo,
+        })
+    }
+
+    // ---- workflows ---------------------------------------------------------
+    // A workflow is a visible sequence: progress, cancel, retry the failed step.
+    // A risk-gated step stops for an explicit confirmation of its own.
+
+    function workflowPayload(mode) {
+        let steps = []
+        for (let i = 0; i < _workflow.steps.length; i++) {
+            let step = _workflow.steps[i]
+            steps.push({
+                id: step.id,
+                label: step.label,
+                riskLevel: step.riskLevel,
+                status: step.status,
+                lines: step.lines || [],
+                error: step.error || null,
+            })
+        }
+
+        let current = Workflow.current(_workflow)
+        let stepIndex = Math.min(_workflow.stepIndex, _workflow.steps.length)
+        let preview = null
+        let lines = []
+
+        if (mode === "workflow-preview" && current) {
+            preview = { id: current.id, label: current.label, riskLevel: current.riskLevel }
+            lines = [
+                _workflow.title + " · step " + String(stepIndex + 1) + " of " + String(_workflow.steps.length),
+                current.label,
+                "Risk: " + current.riskLevel,
+                "Then: " + remainingLabels(_workflow.steps, stepIndex),
+            ]
+        }
+
+        return {
+            mode: mode,
+            runId: _workflow.runId,
+            actionId: _workflow.workflowId,
+            workflowId: _workflow.workflowId,
+            title: _workflow.title,
+            riskLevel: _workflow.riskLevel,
+            stepIndex: stepIndex,
+            stepCount: _workflow.steps.length,
+            steps: steps,
+            lines: lines,
+            finished: _workflow.finished === true,
+            cancelled: _workflow.cancelled === true,
+            canCancel: mode === "workflow" || mode === "workflow-preview",
+            canRetry: current !== null && current.status === "failed",
+            pendingStep: preview,
+            confirmLabel: "Run",
+        }
+    }
+
+    function remainingLabels(steps, stepIndex) {
+        let out = []
+        for (let i = stepIndex + 1; i < steps.length; i++) out.push(steps[i].label)
+        return out.length > 0 ? out.join(", ") : "nothing else"
+    }
+
+    function workflowStart(workflowId, snapshotId) {
+        if (!_session) {
+            failRun(workflowId, "Context not ready", ["Summon the overlay to take a snapshot."])
+            return
+        }
+        if (snapshotId !== _session.snapshotId) {
+            failRun(workflowId, "Context changed", ["Refresh and try again."])
+            return
+        }
+        let def = Workflow.get(workflowId)
+        if (!def) {
+            failRun(workflowId, "Unknown workflow", ["No such workflow: " + String(workflowId)])
+            return
+        }
+        let required = def.requiredContext || []
+        for (let i = 0; i < required.length; i++) {
+            if (!Context.available(_session.fields[required[i]])) {
+                failRun(workflowId, def.label, ["Missing context: " + required[i]])
+                return
+            }
+        }
+
+        _pendingRun = null
+        let run = Workflow.newRun(def, _session.snapshotId, "wf-" + String(nowMs()) + "-" + String(nextSeq()))
+        run.snapshot = _session.snapshot
+        _workflow = run
+        log("workflow " + run.runId + " started")
+        runNextWorkflowStep()
+    }
+
+    function runNextWorkflowStep() {
+        if (!_workflow) return
+        let step = Workflow.current(_workflow)
+        if (!step) {
+            finalizeWorkflow(false)
+            return
+        }
+        if (Workflow.isRiskGated(step) && step.confirmed !== true) {
+            publishRun(workflowPayload("workflow-preview"))
+            return
+        }
+        executeWorkflowStep(step)
+    }
+
+    function executeWorkflowStep(step) {
+        step.status = "running"
+        publishRun(workflowPayload("workflow"))
+
+        let runId = _workflow.runId
+        let snap = _workflow.snapshot
+        let plan = Commands.stepPlan(step, snap)
+
+        execPlan(plan, snap, function (result) {
+            // A newer workflow (or a dismissed session) owns the state now.
+            if (!_workflow || _workflow.runId !== runId) return
+            step.lines = result.lines || []
+            if (_workflow.cancelled) {
+                step.status = "cancelled"
+                finalizeWorkflow(true)
+                return
+            }
+            if (result.ok) {
+                step.status = "done"
+                _workflow.stepIndex += 1
+                runNextWorkflowStep()
+                return
+            }
+            step.status = "failed"
+            step.error = result.message || null
+            publishRun(workflowPayload("workflow"))
+        })
+    }
+
+    function finalizeWorkflow(cancelled) {
+        if (!_workflow) return
+        if (cancelled) {
+            // Cancel stops before the next step; completed steps are reported
+            // as they finished, never rolled back.
+            for (let i = 0; i < _workflow.steps.length; i++) {
+                if (_workflow.steps[i].status === "pending") _workflow.steps[i].status = "cancelled"
+            }
+            _workflow.cancelled = true
+        }
+        _workflow.finished = true
+
+        let payload = workflowPayload("workflow")
+        // A finished run is a result: the overlay shows the step timeline plus
+        // a terminal "Back", and the run can be dismissed like any other.
+        payload.mode = "result"
+        payload.ok = !cancelled
+        payload.canCancel = false
+        payload.canRetry = false
+        payload.lines = [cancelled ? "Workflow cancelled" : "Workflow finished"]
+        publishRun(payload)
+        log("workflow finished (cancelled=" + String(cancelled) + ")")
+        _workflow = null
+    }
+
+    function confirmWorkflowStep(runId) {
+        if (!_workflow) return
+        if (runId && _workflow.runId !== runId) return
+        let step = Workflow.current(_workflow)
+        if (!step || !Workflow.isRiskGated(step)) return
+        step.confirmed = true
+        executeWorkflowStep(step)
+    }
+
+    function workflowCancel(runId) {
+        if (!_workflow) return
+        if (runId && _workflow.runId !== runId) return
+        let step = Workflow.current(_workflow)
+        if (step && step.status === "running") {
+            // The in-flight step cannot be interrupted safely; mark the run so
+            // it stops after this step instead of lying about it.
+            _workflow.cancelled = true
+            publishRun(workflowPayload("workflow"))
+            return
+        }
+        finalizeWorkflow(true)
+    }
+
+    function workflowRetry(runId) {
+        if (!_workflow) return
+        if (runId && _workflow.runId !== runId) return
+        let step = Workflow.current(_workflow)
+        if (!step || step.status !== "failed") return
+        step.status = "pending"
+        step.error = null
+        executeWorkflowStep(step)
+    }
+
+    // ---- pins --------------------------------------------------------------
+
+    function togglePin(actionId) {
+        if (!actionId) return
+        let pins = shallowCopy(_pins)
+        if (pins[actionId] !== undefined) {
+            delete pins[actionId]
+        } else {
+            let used = {}
+            for (let pinnedId in pins) used[pins[pinnedId]] = true
+            let free = null
+            for (let slot = 1; slot <= Store.PINS_MAX_SLOT; slot++) {
+                if (!used[slot]) {
+                    free = slot
+                    break
+                }
+            }
+            if (free === null) {
+                log("pin slots are full")
+                return
+            }
+            pins[actionId] = free
+        }
+        _pins = pins
+        saveKey("pins", _pins)
         publishActions()
     }
 
-    // ---- history / diff (situation timeline, M2) ----
+    // ---- action memory -----------------------------------------------------
+
+    function rememberUsage(snap, actionId) {
+        _memory = Memory.record(_memory, snap, actionId, nowMs())
+        saveKey("memory", _memory)
+        // Re-rank immediately: the overlay should show what it just learned.
+        publishActions()
+    }
+
+    function resetMemory(runId) {
+        _memory = Memory.empty()
+        saveKey("memory", _memory)
+        publishActions()
+        publishRun({
+            mode: "result",
+            runId: runId,
+            actionId: "memory.reset",
+            title: "Reset action memory",
+            ok: true,
+            lines: ["Action memory cleared"],
+            canUndo: false,
+        })
+    }
+
+    // ---- situation history ------------------------------------------------
 
     function rememberSnapshot(snap) {
-        if (snap.locked) return null
-        var record = { id: snap.id, takenAt: snap.takenAt, snapshot: Context.deepCopySnapshot(snap) }
-        // strip secrets before persisting
-        delete record.snapshot.fields.clipboardText
-        delete record.snapshot.fields.selection
-        var key = historyKey(record)
-        if (key === "global") return null
-        var previous = historyPrevious(_history, record)
-        _history.push(record)
-        if (_history.length > service.historyLimit) _history = _history.slice(-service.historyLimit)
-        Store.saveHistory(_history)
-        return historyDiff(previous, record)
-    }
-
-    function historyKey(record) {
-        var f = record.snapshot.fields
-        var p = Context.available(f.project) ? f.project.value :
-                (Context.available(f.file) ? f.file.value :
-                 (Context.available(f.url) ? f.url.value : "global"))
-        return p
-    }
-
-    function historyPrevious(history, record) {
-        var key = historyKey(record)
-        for (var i = history.length - 1; i >= 0; i--) {
-            if (historyKey(history[i]) === key && history[i].id !== record.id)
-                return history[i]
-        }
-        return null
-    }
-
-    function historyDiff(previous, record) {
-        if (!previous) return null
-        var changes = []
-        var fields = ["application","title","class","workspace","output","project","file","url"]
-        for (var i = 0; i < fields.length; i++) {
-            var k = fields[i]
-            var a = previous.snapshot.fields[k]
-            var b = record.snapshot.fields[k]
-            var av = Context.available(a) ? a.value : null
-            var bv = Context.available(b) ? b.value : null
-            if (String(av) !== String(bv)) changes.push(k)
-        }
-        return changes.length > 0 ? { changed: changes } : null
-    }
-
-    function historyFor(snap) {
-        if (!_session) return []
-        var key = historyKey({ snapshot: snap })
-        if (key === "global") return []
-        var out = []
-        for (var i = _history.length - 1; i >= 0; i--) {
-            if (historyKey(_history[i]) === key) {
-                out.push({ id: _history[i].id, takenAt: _history[i].takenAt,
-                    label: _history[i].snapshot.fields.application &&
-                           _history[i].snapshot.fields.application.value ?
-                           _history[i].snapshot.fields.application.value : "Situation" })
-                if (out.length >= 8) break
-            }
-        }
-        return out
+        if (!snap || snap.locked) return null
+        let item = History.record(snap)
+        if (History.key(item) === "global") return null
+        let previous = History.previous(_history, item)
+        _history = History.push(_history, item, historyLimit)
+        saveKey("history", _history)
+        return History.diff(previous, item)
     }
 
     function clearHistory() {
         _history = []
-        Store.clearHistory()
+        hostErase("history")
     }
 
-    // ---- live context enrichment (stub: real extractors hook via shell API) ----
+    // ---- command channel dispatch -----------------------------------------
 
-    function enrich(fields, done) {
-        // No host extractor wired yet; mark un-extracted fields as unavailable.
-        // Real implementation: terminal cwd, git root, project-name via async shell calls.
-        if (done) done()
+    function invokeCommand(cmd) {
+        if (!cmd || typeof cmd !== "object") return
+        if (cmd.nonce !== undefined) {
+            if (cmd.nonce === _lastCommandNonce) return
+            _lastCommandNonce = cmd.nonce
+        }
+
+        let action = cmd.action
+        if (action === "summon") {
+            refreshLive()
+            summon()
+            return
+        }
+        if (action === "dismiss") return dismiss()
+        if (action === "refresh") return refreshSnapshot()
+        if (action === "lock") return lockSnapshot()
+        if (action === "unlock") return unlockSnapshot()
+        if (action === "execute") {
+            executeAction(cmd.actionId, cmd.snapshotId, cmd.forcePreview === true)
+            return
+        }
+        if (action === "confirm") return confirmRun(cmd.runId)
+        if (action === "cancelRun") return cancelRun()
+        if (action === "undo") return undoRun(cmd.runId)
+        if (action === "pin") return togglePin(cmd.actionId)
+        if (action === "clearHistory") return clearHistory()
+        if (action === "workflowStart") return workflowStart(cmd.workflowId, cmd.snapshotId)
+        if (action === "workflowConfirm") return confirmWorkflowStep(cmd.runId)
+        if (action === "workflowCancel") return workflowCancel(cmd.runId)
+        if (action === "workflowRetry") return workflowRetry(cmd.runId)
+        log("unknown command: " + String(action))
     }
 
-    // ---- command channel (UI -> service; service is the only actor) ----
+    // ---- settings reactions -----------------------------------------------
 
-    service.commandChannel = {
-        invoke: function (cmd) {
-            if (typeof cmd !== "object") return
-            if (cmd.nonce !== undefined) {
-                if (cmd.nonce === _lastCommandNonce) return
-                _lastCommandNonce = cmd.nonce
-            }
-            var action = cmd.action
-            if (action === "summon") summon()
-            else if (action === "dismiss") dismiss()
-            else if (action === "refresh") refreshSnapshot()
-            else if (action === "lock") lockSnapshot()
-            else if (action === "unlock") unlockSnapshot()
-            else if (action === "execute") executeAction(cmd.actionId, cmd.snapshotId, cmd.forcePreview)
-            else if (action === "confirm") confirmRun(cmd.runId)
-            else if (action === "cancelRun") cancelRun()
-            else if (action === "undo") undoRun(cmd.runId)
-            else if (action === "pin") togglePin(cmd.actionId)
-            else if (action === "clearHistory") clearHistory()
+    onQuickLimitChanged: {
+        let clamped = clampInt(quickLimit, 1, 5, 5)
+        if (clamped !== quickLimit) {
+            quickLimit = clamped
+            return
+        }
+        publishActions()
+    }
+
+    onHistoryLimitChanged: {
+        let clamped = clampInt(historyLimit, 1, 50, 20)
+        if (clamped !== historyLimit) {
+            historyLimit = clamped
+            return
+        }
+        if (_history.length > historyLimit) {
+            _history = _history.slice(0, historyLimit)
+            saveKey("history", _history)
         }
     }
-}
 
-    // ---- lifecycle ----
-
-    function refreshLive() {
-        _live.updatedAt = Date.now()
-        publishLive()
+    onInboxLimitChanged: {
+        let clamped = clampInt(inboxLimit, 1, 200, 50)
+        if (clamped !== inboxLimit) inboxLimit = clamped
     }
 
-    function onConfigChanged() {
-        // settings are read by the overlay/panel; here we just re-publish
-        publishLive()
-        publishActions()
+    Component.onCompleted: {
+        loadState()
+        refreshLive()
+        if (hostAvailable()) {
+            publishStatus("healthy", null)
+        } else {
+            _hostWarned = true
+            publishStatus("degraded", "Host adapter not attached")
+        }
+        log("service ready: " + String(Actions.defs().length) + " actions, "
+            + String(Workflow.defs().length) + " workflows")
     }
 
-    Component.onCompleted: function () {
-        _pins = Store.loadPins() || {}
-        _lockedPref = Store.loadLocked()
-        _history = Store.loadHistory() || []
-        publishLive()
-        publishActions()
-        publishStatus("healthy", null)
-        log("service ready")
+    // The adapter is attached after the service completes (it owns the
+    // compositor), so attaching it re-reads the live context and clears the
+    // degraded status instead of waiting for the next summon.
+    onHostChanged: {
+        if (hostAvailable()) {
+            _hostWarned = false
+            refreshLive()
+            publishStatus("healthy", null)
+            publishActions()
+            return
+        }
+        noteMissingHost()
     }
 }

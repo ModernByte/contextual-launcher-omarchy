@@ -1,109 +1,133 @@
-// Contextual Launcher — situation history + Context Diff (Omarchy port).
+.pragma library
 
-var History = {};
+// Contextual Launcher — situation history and Context Diff (Omarchy port).
+//
+// Mirrors noctalia/lib/history.luau. A "situation" is a compact record of a
+// snapshot, not a command log (docs/PRODUCT.md §6). History is a local ring
+// buffer; Context Diff compares the current snapshot with the previous
+// situation of the same project/file/url group (docs/UX-SPEC.md "Context Mode").
+//
+// Pure helpers only: persistence and the host stay in the service.
 
+.import "context.js" as Context
+
+// The fields that define a situation. `title` and `workspace` change too often
+// to be part of the identity key.
 var TRACKED = ["project", "file", "url", "application"];
 
-function value(field) {
-  if (field && field.value !== null && field.value !== undefined && field.value !== "" &&
-      field.confidenceState !== "unavailable") return String(field.value);
-  return null;
+function _value(field) {
+    return Context.available(field) ? String(field.value) : null;
 }
 
-History.snapshotForRestore = function (snap) {
-  var copy = JSON.parse(JSON.stringify(snap));
-  copy.locked = true;
-  copy.fields.clipboardText = Context.unavailable("not stored in history", "user");
-  copy.fields.selection = Context.unavailable("not stored in history", "user");
-  return copy;
-};
-
-History.record = function (snap) {
-  var fields = snap.fields || {};
-  var rec = {
-    id: snap.id,
-    takenAt: snap.takenAt,
-    application: value(fields.application),
-    project: value(fields.project),
-    file: value(fields.file),
-    url: value(fields.url),
-    workspace: value(fields.workspace),
-  };
-  rec.snapshot = History.snapshotForRestore(snap);
-  rec.key = rec.project || rec.file || rec.url || "global";
-  return rec;
-};
-
-History.find = function (list, id) {
-  for (var i = 0; i < (list || []).length; i++) if (list[i].id === id) return list[i];
-  return null;
-};
-
-History.key = function (record) { return (record && record.key) || (record && (record.project || record.file || record.url)) || "global"; };
-
-History.keyForSnapshot = function (snap) {
-  var fields = (snap && snap.fields) || {};
-  return value(fields.project) || value(fields.file) || value(fields.url) || "global";
-};
-
-History.same = function (a, b) {
-  if (!a || !b) return false;
-  for (var i = 0; i < TRACKED.length; i++) {
-    if (a[TRACKED[i]] !== b[TRACKED[i]]) return false;
-  }
-  return true;
-};
-
-History.push = function (list, record, limit) {
-  limit = Math.max(1, Math.floor(limit || 20));
-  var out = [record];
-  var source = list || [];
-  var start = (source.length > 0 && History.same(source[0], record)) ? 1 : 0;
-  for (var i = start; i < source.length; i++) {
-    if (out.length >= limit) break;
-    out.push(source[i]);
-  }
-  return out;
-};
-
-History.previous = function (list, record) {
-  var key = History.key(record);
-  for (var i = 0; i < (list || []).length; i++) {
-    if (list[i].id !== record.id && History.key(list[i]) === key) return list[i];
-  }
-  return null;
-};
-
-History.label = function (record) {
-  if (!record) return null;
-  var parts = [];
-  if (record.project) parts.push(Context.basename(record.project));
-  if (record.file) parts.push(Context.basename(record.file));
-  if (record.url) parts.push(Context.domain(record.url));
-  if (parts.length === 0) parts.push(record.application || "No project context");
-  return parts.join(" / ");
-};
-
-function short(name, v) {
-  if (v === null || v === undefined) return "none";
-  if (name === "project" || name === "file") return Context.basename(v);
-  if (name === "url") return Context.domain(v);
-  return v;
+// A full snapshot kept for Timeline jump-back. Clipboard text and selection are
+// erased: they are transient, may hold secrets, and the spec never persists
+// them.
+function snapshotForRestore(snap) {
+    var copy = Context.deepCopySnapshot(snap);
+    copy.locked = true;
+    copy.fields.clipboardText = Context.unavailable("not stored in history", "user");
+    copy.fields.selection = Context.unavailable("not stored in history", "user");
+    return copy;
 }
 
-History.diff = function (previous, current) {
-  if (!previous || !current) return null;
-  var changes = [];
-  var names = ["project", "file", "url", "application", "workspace"];
-  for (var i = 0; i < names.length; i++) {
-    var name = names[i];
-    var before = previous[name], after = current[name];
-    if (before !== after) {
-      changes.push(name + ": " + short(name, before) + " → " + short(name, after));
+function record(snap) {
+    var fields = snap.fields || {};
+    var item = {
+        id: snap.id,
+        takenAt: snap.takenAt,
+        application: _value(fields.application),
+        project: _value(fields.project),
+        file: _value(fields.file),
+        url: _value(fields.url),
+        workspace: _value(fields.workspace),
+        snapshot: snapshotForRestore(snap),
+    };
+    item.key = item.project || item.file || item.url || "global";
+    return item;
+}
+
+function find(list, id) {
+    for (var i = 0; i < (list || []).length; i++) {
+        if (list[i].id === id) return list[i];
     }
-  }
-  if (changes.length === 0) return null;
-  return { previous: History.label(previous), current: History.label(current), changes: changes };
-};
+    return null;
+}
 
-return History;
+function key(item) {
+    return (item && (item.key || item.project || item.file || item.url)) || "global";
+}
+
+function keyForSnapshot(snap) {
+    var fields = (snap && snap.fields) || {};
+    return _value(fields.project) || _value(fields.file) || _value(fields.url) || "global";
+}
+
+function same(a, b) {
+    if (!a || !b) return false;
+    for (var i = 0; i < TRACKED.length; i++) {
+        if (a[TRACKED[i]] !== b[TRACKED[i]]) return false;
+    }
+    return true;
+}
+
+// Newest-first ring buffer. Re-summoning the same situation refreshes the head
+// instead of pushing a duplicate, so history stays a list of situations rather
+// than a scroll of every open.
+function push(list, item, limit) {
+    var cap = Math.max(1, Math.floor(limit || 20));
+    var source = list || [];
+    var out = [item];
+    var start = (source.length > 0 && same(source[0], item)) ? 1 : 0;
+    for (var i = start; i < source.length; i++) {
+        if (out.length >= cap) break;
+        out.push(source[i]);
+    }
+    return out;
+}
+
+function previous(list, item) {
+    var wanted = key(item);
+    for (var i = 0; i < (list || []).length; i++) {
+        if (list[i].id !== item.id && key(list[i]) === wanted) return list[i];
+    }
+    return null;
+}
+
+function label(item) {
+    if (!item) return null;
+    var parts = [];
+    if (item.project) parts.push(Context.basename(item.project));
+    if (item.file) parts.push(Context.basename(item.file));
+    if (item.url) parts.push(Context.domain(item.url));
+    if (parts.length === 0) parts.push(item.application || "No project context");
+    return parts.join(" / ");
+}
+
+function _short(name, value) {
+    if (value === null || value === undefined) return "none";
+    if (name === "project" || name === "file") return Context.basename(value);
+    if (name === "url") return Context.domain(value);
+    return value;
+}
+
+function diff(previousItem, current) {
+    if (!previousItem || !current) return null;
+    var changes = [];
+    var names = ["project", "file", "url", "application", "workspace"];
+    for (var i = 0; i < names.length; i++) {
+        var name = names[i];
+        if (previousItem[name] !== current[name]) {
+            changes.push(name + ": " + _short(name, previousItem[name])
+                + " → " + _short(name, current[name]));
+        }
+    }
+    // The identity key is the same by construction; if nothing changed the
+    // situations differ only in volatile data (title) and there is nothing to
+    // show.
+    if (changes.length === 0) return null;
+    return {
+        previous: label(previousItem),
+        current: label(current),
+        changes: changes,
+    };
+}

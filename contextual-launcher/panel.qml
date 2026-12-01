@@ -1,10 +1,13 @@
-import QtQuick 2.15
-import QtQuick.Controls 2.15
+import QtQuick
+import QtQuick.Controls
 
 // Contextual Launcher — settings panel (Omarchy / Quickshell port).
 //
-// Minimal MVP panel: quick-list size, clipboard, history limit, debug.
-// Pure reader/writer of service settings via commandChannel.
+// Settings only: quick-list size, clipboard context, situation-history limit,
+// debug logging, plus Lock / Unlock / Refresh.
+// The panel reads and writes the four service settings directly (it is their
+// editor) and acts otherwise only by sending commands. It never executes
+// product actions.
 // Normative: docs/PRODUCT-MAPPING.md (packs, history, inbox triage, locks → panel).
 
 Item {
@@ -12,75 +15,241 @@ Item {
 
     property var service: null
 
+    // Single source of colours (Theme.qml).
+    Theme { id: theme }
+
+    // ---- tokens -------------------------------------------------------------
+    // Every colour, radius, font and metric of this file lives in this object.
+    readonly property var tokens: ({
+        // Colours come from Theme.qml (single TODO-theme point); metrics are local.
+        text: theme.text,
+        textFaint: theme.textFaint,
+        fontSmall: 10,
+        fontBody: 12,
+        fontValue: 13,
+        fontHeading: 17,
+        columnWidth: 560,
+        rowHeight: 52,
+        gap: 14
+    })
+
+    // ---- service writes -----------------------------------------------------
+
+    // The four settings this panel owns: quickLimit, enableClipboard,
+    // historyLimit, debug. The UI is their editor; the service stores them.
+    function writeSetting(name, value) {
+        const svc = panel.service
+        if (!svc) return
+        if (svc[name] === value) return
+        svc[name] = value
+    }
+
+    function send(cmd) {
+        const svc = panel.service
+        if (svc && svc.commandChannel) svc.commandChannel.invoke(cmd)
+    }
+
+    // ---- visual tree --------------------------------------------------------
+
     Column {
+        id: settings
         anchors.centerIn: parent
-        width: 560
-        spacing: 16
+        width: panel.tokens.columnWidth
+        spacing: panel.tokens.gap
 
         Text {
+            width: settings.width
             text: "Contextual Launcher — Settings"
-            font.pixelSize: 18
+            color: panel.tokens.text
+            font.pixelSize: panel.tokens.fontHeading
             font.bold: true
-            color: "#cdd6f4"   // TODO-theme
         }
 
-        Row { spacing: 12
-            Text { text: "Quick list size (1–5):"; font.pixelSize: 13; color: "#a6adc8" }
+        // ---- quick list size (1-5) ----
+        Item {
+            width: settings.width
+            height: panel.tokens.rowHeight
+
+            Column {
+                id: quickLimitText
+                anchors.left: parent.left
+                anchors.right: quickLimitBox.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                Text {
+                    width: quickLimitText.width
+                    text: "Quick list size"
+                    elide: Text.ElideRight
+                    color: panel.tokens.text
+                    font.pixelSize: panel.tokens.fontBody
+                }
+                Text {
+                    width: quickLimitText.width
+                    text: "Maximum actions in Quick Mode (1–5)"
+                    elide: Text.ElideRight
+                    color: panel.tokens.textFaint
+                    font.pixelSize: panel.tokens.fontSmall
+                }
+            }
+
             SpinBox {
-                id: quickLimit
-                from: 1; to: 5; value: service ? service.quickLimit : 5
-                font.pixelSize: 13
-                onValueChanged: if (service) service.quickLimit = value
+                id: quickLimitBox
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                from: 1
+                to: 5
+                // Seeded from the service; the panel stays the only editor.
+                value: panel.service ? panel.service.quickLimit : 5
+                font.pixelSize: panel.tokens.fontValue
+                onValueChanged: panel.writeSetting("quickLimit", value)
             }
         }
 
-        Row { spacing: 12
-            Text { text: "Use clipboard as context:"; font.pixelSize: 13; color: "#a6adc8" }
+        // ---- clipboard as context ----
+        Item {
+            width: settings.width
+            height: panel.tokens.rowHeight
+
+            Column {
+                id: clipboardText
+                anchors.left: parent.left
+                anchors.right: clipboardBox.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                Text {
+                    width: clipboardText.width
+                    text: "Use clipboard as context"
+                    elide: Text.ElideRight
+                    color: panel.tokens.text
+                    font.pixelSize: panel.tokens.fontBody
+                }
+                Text {
+                    width: clipboardText.width
+                    text: "Read clipboard text when building the snapshot"
+                    elide: Text.ElideRight
+                    color: panel.tokens.textFaint
+                    font.pixelSize: panel.tokens.fontSmall
+                }
+            }
+
             CheckBox {
-                text: "Enabled"
-                checked: service ? service.enableClipboard : true
-                onCheckedChanged: if (service) service.enableClipboard = checked
+                id: clipboardBox
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                checked: panel.service ? panel.service.enableClipboard : true
+                font.pixelSize: panel.tokens.fontValue
+                onCheckedChanged: panel.writeSetting("enableClipboard", checked)
             }
         }
 
-        Row { spacing: 12
-            Text { text: "Situation history limit (1–50):"; font.pixelSize: 13; color: "#a6adc8" }
+        // ---- situation history limit (1-50) ----
+        Item {
+            width: settings.width
+            height: panel.tokens.rowHeight
+
+            Column {
+                id: historyLimitText
+                anchors.left: parent.left
+                anchors.right: historyLimitBox.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                Text {
+                    width: historyLimitText.width
+                    text: "Situation history limit"
+                    elide: Text.ElideRight
+                    color: panel.tokens.text
+                    font.pixelSize: panel.tokens.fontBody
+                }
+                Text {
+                    width: historyLimitText.width
+                    text: "Maximum situations kept (1–50)"
+                    elide: Text.ElideRight
+                    color: panel.tokens.textFaint
+                    font.pixelSize: panel.tokens.fontSmall
+                }
+            }
+
             SpinBox {
-                id: historyLimit
-                from: 1; to: 50; value: service ? service.historyLimit : 20
-                font.pixelSize: 13
-                onValueChanged: if (service) service.historyLimit = value
+                id: historyLimitBox
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                from: 1
+                to: 50
+                value: panel.service ? panel.service.historyLimit : 20
+                font.pixelSize: panel.tokens.fontValue
+                onValueChanged: panel.writeSetting("historyLimit", value)
             }
         }
 
-        Row { spacing: 12
-            Text { text: "Debug logging:"; font.pixelSize: 13; color: "#a6adc8" }
+        // ---- debug logging ----
+        Item {
+            width: settings.width
+            height: panel.tokens.rowHeight
+
+            Column {
+                id: debugText
+                anchors.left: parent.left
+                anchors.right: debugBox.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                Text {
+                    width: debugText.width
+                    text: "Debug logging"
+                    elide: Text.ElideRight
+                    color: panel.tokens.text
+                    font.pixelSize: panel.tokens.fontBody
+                }
+                Text {
+                    width: debugText.width
+                    text: "Write debug messages to the shell log"
+                    elide: Text.ElideRight
+                    color: panel.tokens.textFaint
+                    font.pixelSize: panel.tokens.fontSmall
+                }
+            }
+
             CheckBox {
-                text: "Enabled"
-                checked: service ? service.debug : false
-                onCheckedChanged: if (service) service.debug = checked
+                id: debugBox
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                checked: panel.service ? panel.service.debug : false
+                font.pixelSize: panel.tokens.fontValue
+                onCheckedChanged: panel.writeSetting("debug", checked)
             }
         }
 
-        Row { spacing: 8
+        // ---- lock state of the current context ----
+        Row {
+            spacing: 8
+
             Button {
                 text: "Lock context"
-                onClicked: service.commandChannel.invoke({ action: "lock" })
+                onClicked: panel.send({ action: "lock" })
             }
             Button {
                 text: "Unlock context"
-                onClicked: service.commandChannel.invoke({ action: "unlock" })
+                onClicked: panel.send({ action: "unlock" })
             }
             Button {
                 text: "Refresh context"
-                onClicked: service.commandChannel.invoke({ action: "refresh" })
+                onClicked: panel.send({ action: "refresh" })
             }
         }
 
         Text {
+            width: settings.width
             text: "Packs, history browser and inbox triage are scheduled for M2+."
-            font.pixelSize: 11
-            color: "#6c7086"   // TODO-theme
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            color: panel.tokens.textFaint
+            font.pixelSize: panel.tokens.fontSmall
         }
     }
 }

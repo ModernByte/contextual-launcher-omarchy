@@ -1,0 +1,137 @@
+import QtQuick
+
+import "../contextual-launcher" as CL
+
+// A host port that runs in the harness.
+//
+// It is the shipped contract (`HostPort.qml`) plus in-memory storage, a
+// recording process launcher and a switchable compositor, so tests can drive
+// the real service without Quickshell. A missing method would surface here as
+// the base null-object behaviour instead of passing silently.
+CL.HostPort {
+    id: fake
+
+    attached: true
+
+    property var stored: ({})
+    property var spawns: []
+    property var clipboard: null
+    property var liveFields: null
+    property var liveDerived: null
+    property bool reachable: true
+    property bool enrichRuns: true
+    property bool deferSpawns: false
+    property var pendingSpawn: null
+    property int spawnExitCode: 0
+    property string spawnStdout: "## main\n M lib/app.js"
+    property string spawnStderr: ""
+
+    // The editor window the tests describe, as the adapter would report it.
+    readonly property var editorFields: ({
+        application: { value: "VS Code", source: "compositor", confidenceState: "verified", reason: null },
+        "class": { value: "code", source: "compositor", confidenceState: "verified", reason: null },
+        title: { value: "app.js - ModernByte - Visual Studio Code", source: "compositor", confidenceState: "verified", reason: null },
+        workspace: { value: "1", source: "compositor", confidenceState: "verified", reason: null },
+    })
+
+    readonly property var editorFlags: ({
+        isEditor: true, isTerminal: false, isBrowser: false, isMedia: false, isPrivate: false,
+    })
+
+    function reset() {
+        fake.stored = ({})
+        fake.spawns = []
+        fake.clipboard = null
+        fake.liveFields = fake.editorFields
+        fake.liveDerived = fake.editorFlags
+        fake.reachable = true
+        fake.enrichRuns = true
+        fake.deferSpawns = false
+        fake.pendingSpawn = null
+        fake.spawnExitCode = 0
+        fake.spawnStdout = "## main\n M lib/app.js"
+        fake.spawnStderr = ""
+    }
+
+    function lastSpawn() {
+        return fake.spawns.length > 0 ? fake.spawns[fake.spawns.length - 1] : null
+    }
+
+    // ---- port ---------------------------------------------------------------
+
+    function read(key) {
+        return fake.stored[key] !== undefined ? fake.stored[key] : null
+    }
+
+    function write(key, text) {
+        var next = Object.assign({}, fake.stored)
+        next[key] = text
+        fake.stored = next
+        return true
+    }
+
+    function erase(key) {
+        var next = Object.assign({}, fake.stored)
+        delete next[key]
+        fake.stored = next
+    }
+
+    function copyText(text) {
+        fake.clipboard = String(text)
+        return true
+    }
+
+    function clipboardText() {
+        return fake.clipboard
+    }
+
+    function liveContext() {
+        if (!fake.liveFields) return null
+        return { fields: fake.liveFields, derived: fake.liveDerived }
+    }
+
+    function enrich(fields, callback) {
+        if (fake.enrichRuns) {
+            fields.project = {
+                value: "/home/me/DEV/ModernByte",
+                source: "git",
+                confidenceState: "verified",
+                reason: null,
+            }
+            fields.file = {
+                value: "/home/me/DEV/ModernByte/lib/app.js",
+                source: "git",
+                confidenceState: "verified",
+                reason: null,
+            }
+        }
+        callback()
+    }
+
+    function pathExists(path) {
+        return fake.reachable
+    }
+
+    function spawn(request) {
+        var list = fake.spawns.slice()
+        list.push(request)
+        fake.spawns = list
+        if (fake.deferSpawns) {
+            // An in-flight process: the test decides when it finishes.
+            fake.pendingSpawn = request
+            return true
+        }
+        if (request.capture && typeof request.onDone === "function") {
+            request.onDone(fake.spawnExitCode, fake.spawnStdout, fake.spawnStderr)
+        }
+        return true
+    }
+
+    function finishPending(exitCode, stdout, stderr) {
+        var request = fake.pendingSpawn
+        fake.pendingSpawn = null
+        if (request && typeof request.onDone === "function") {
+            request.onDone(exitCode, stdout || "", stderr || "")
+        }
+    }
+}

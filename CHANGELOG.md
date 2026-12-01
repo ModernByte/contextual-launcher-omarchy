@@ -5,13 +5,96 @@ Format based on Keep a Changelog; versioning follows [VERSIONING.md](VERSIONING.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.2.0] - 2026-12-01
+
+The plugin now loads. The 0.1.0 skeleton did not: the `js/*.js` files were not
+valid QML JavaScript libraries and `service.qml` did not parse, so nothing in
+this release ever ran on a host. That is the headline of this version.
+
 ### Added
-- Bootstrap: repository, agent team (`AGENTS.md`), skills, normative sync of the shared product spec.
-  No plugin code yet.
+
+- `HostPort.qml` — the single boundary between the service and the shell
+  (storage, clipboard, compositor context, process spawn). It is a declared QML
+  type, so the service stays pure QtQuick and loads without Quickshell; the base
+  implementation is a null object, so a missing adapter degrades the service
+  instead of crashing it. Contract: [docs/INTEGRATION.md](docs/INTEGRATION.md).
+- `Theme.qml` — the one place a colour is written down. Every UI entry reads it;
+  there are no literal colours outside this file.
+- `js/commands.js` — pure execution plans (`copy`/`exec`/`detach`/`terminal`/
+  `remote`/`inbox`/`handoff`/`missing`/`unsupported`), step plans for workflows,
+  argv builders and output shaping (diff cap, "Working tree clean"). Nothing in
+  it touches the outside world, so it is testable without a host.
+- Logic modules ported from the canonical implementation: `intent.js`,
+  `history.js`, `inbox.js`, `workflow.js`, `memory.js`.
+- Action Packs support in the registries (`Actions.registerPacks`,
+  `Workflow.registerPacks`): validated, namespaced, and unable to shadow a core
+  action or workflow. The pack *source* is not ported yet (see below).
+- `tests/` — a Qt 6 harness: `tst_logic.qml` (pure logic), `tst_service.qml`
+  (the whole service state machine against a fake host) and `tst_entries.qml`
+  (the three UI entries wired to the real service). `tests/run.sh` gates a merge
+  on qmllint, the theme invariant and a green run.
+- `docs/INTEGRATION.md` (port + reference adapter), `docs/API-NOTES.md`
+  (verified toolchain and QML/Quickshell facts, including the traps).
+
+### Fixed
+
+- `service.qml` parses and completes; it is the only state owner and the only
+  component that executes anything. Published state (`session`, `actions`,
+  `run`, `status`, `live`) is built by replacing objects, so bindings fire.
+- The UI cannot bypass the risk policy: `forcePreview` can only add a
+  confirmation, and there is no argument that skips one.
+- A workflow that finishes or is cancelled now publishes a terminal result, so
+  the overlay cannot get stuck on a modal.
+- `overlay.qml`: the header renders text instead of `[object Object]`
+  (`headerText` / `header.text`), the missing `tokens.fontTitle` is declared, and
+  the root is a `FocusScope` so Escape still reaches the overlay when the search
+  field is disabled behind a modal.
+- `bar-widget.qml`: hover reads the sibling `MouseArea.containsMouse` instead of
+  a non-existent `indicator.hovered`.
+- Search narrowing goes through the same deterministic matcher as the logic
+  layer (`js/search.js` + `js/intent.js`), so aliases and intent phrases behave
+  the same in the UI and in the tests.
+
+### Changed
+
+- The command channel is the only UI → service surface:
+  `summon`, `dismiss`, `refresh`, `lock`, `unlock`, `execute`, `confirm`,
+  `cancelRun`, `undo`, `pin`, `clearHistory`, `workflowStart`, `workflowConfirm`,
+  `workflowCancel`, `workflowRetry`.
+- `lock`/`unlock` are mutually exclusive in the ranking, and a stale lock is
+  invalidated only by a proven absence (`pathExists` returning `false`), never by
+  an unknown answer.
+- The panel edits the four settings it owns and otherwise only sends commands; it
+  never executes a product action.
+
+### Verified
+
+- `tests/run.sh`: qmllint clean on all six QML files, no literal colours outside
+  `Theme.qml`, **63 checks in 3 suites, 0 failed** (Qt 6.12.1, offscreen).
+- Covered by execution: snapshot/live separation, ranking and the Quick cap,
+  risk-gated preview/confirm, execution results and failure reporting, undo,
+  workflow progress/cancel/retry, pins under memory, inbox and history
+  persistence, lock validation, the command channel, and the UI wiring.
+
+### Known gaps
+
+- No host adapter ships. There is no Quickshell, Hyprland or Omarchy on the
+  development machine, so the reference adapter in `docs/INTEGRATION.md` has
+  never run. Live QA — theme tokens, multi-monitor placement, real side effects,
+  the manifest itself — is still open.
+- `packs.reload` (canonical action) is **not** registered: the registries accept
+  packs, but the pack source and its validation pipeline are not ported, and a
+  row that cannot re-read anything would be a dead action. Tracked as the next
+  parity item together with Task Handoff delivery.
+- Extractors (git root, terminal cwd, remote URL) are still the adapter's
+  responsibility; without them the service honestly reports `no-context`.
 
 ## [0.1.0] - MVP (plugin skeleton)
 
 ### Added
+- Bootstrap: repository, agent team (`AGENTS.md`), skills, normative sync of the shared product spec.
 - `contextual-launcher/`: plugin skeleton for Omarchy 4 / Quickshell.
   - `manifest.json` — entries: `service`, `overlay`, `bar-widget`, `panel`.
   - `service.qml` (kind: `service`) — snapshot lifecycle (summon/dismiss/refresh/lock/unlock),

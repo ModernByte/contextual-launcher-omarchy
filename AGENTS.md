@@ -17,7 +17,9 @@
 | [docs/PRODUCT.md](docs/PRODUCT.md) | Продукт: тезис, три режима, snapshot, actions, workflows, roadmap |
 | [docs/UX-SPEC.md](docs/UX-SPEC.md) | Нормативное поведение оверлея, состояния, copy, motion |
 | [docs/DATA-CONTRACTS.md](docs/DATA-CONTRACTS.md) | ContextField, Snapshot, ActionDefinition, ActionCandidate, Execution API |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Runtime-модель Quickshell, ownership, main-thread дисциплина |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Runtime-модель Quickshell, ownership, main-thread дисциплина, фактическая раскладка модулей |
+| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Контракт host-порта и референсный Quickshell-адаптер (не запускался на хосте) |
+| [docs/API-NOTES.md](docs/API-NOTES.md) | Проверенные факты: инструменты Qt 6, QML JS-ограничения, API Quickshell по докам |
 | [docs/PRODUCT-MAPPING.md](docs/PRODUCT-MAPPING.md) | Как Omarchy хостит продукт (kinds, snapshot vs Hyprland) |
 | [docs/SCENARIOS.md](docs/SCENARIOS.md) | Пользовательские сценарии |
 | [CHANGELOG.md](CHANGELOG.md) / [VERSIONING.md](VERSIONING.md) | Версии |
