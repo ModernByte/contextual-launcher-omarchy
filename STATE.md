@@ -6,7 +6,7 @@
 |------|----------|
 | Плагин | `0.2.0` |
 | Фаза | M4 (логика и сервис портированы), хост-адаптер не подключён |
-| Ветка | `fix/loadable-logic-layer` |
+| Ветка | `main` (PR #1 смержен, тег `v0.2.0`) |
 | Каталог плагина | `contextual-launcher/` |
 | Entries | `service`, `overlay`, `bar-widget`, `panel` |
 | Harness | `tests/run.sh` — qmllint + инвариант темы + 74 проверки, 0 failed |
@@ -15,9 +15,9 @@
 
 | Agent | Task | Status | Branch |
 |---|---|---|---|
-| implementer | Валидные `js/*.js`, парсящийся `service.qml`, host-порт, commands слой | done | `fix/loadable-logic-layer` |
-| implementer | `overlay` / `panel` / `bar-widget`: квалификация, токены, фокус, hover | done | `fix/loadable-logic-layer` |
-| reviewer | QML + JS review, theme-tokens, main-thread | done (APPROVE, замечания закрыты) | `fix/loadable-logic-layer` |
+| implementer | Валидные `js/*.js`, парсящийся `service.qml`, host-порт, commands слой | released in `0.2.0` | `main` |
+| implementer | `overlay` / `panel` / `bar-widget`: квалификация, токены, фокус, hover | released in `0.2.0` | `main` |
+| reviewer | QML + JS review, theme-tokens, main-thread | done (APPROVE, замечания закрыты) | `main` |
 | qa | живой прогон требует Quickshell + Hyprland (в этой среде их нет) | blocked | — |
 
 ## Решения
@@ -71,11 +71,10 @@
 
 ## Дальше
 
-1. PR → merge → тег `v0.2.0` (тег `v0.1.0` не ставился — история репозитория начинается с 0.1.0 без тега).
-2. Quickshell-адаптер по `docs/INTEGRATION.md`: пул процессов с таймаутами, экстракторы, атомарная запись.
-3. Action Packs: источник паков + валидация + `packs.reload`.
-4. Task Handoff: реальная отправка провайдеру (отдельная задача, не в этом релизе).
-5. Настройки панели (`quickLimit`, `historyLimit`, `inboxLimit`, `enableClipboard`, `debug`) не
+1. Quickshell-адаптер по `docs/INTEGRATION.md`: пул процессов с таймаутами, экстракторы, атомарная запись.
+2. Action Packs: источник паков + валидация + `packs.reload`.
+3. Task Handoff: реальная отправка провайдеру (отдельная задача, не в этом релизе).
+4. Настройки панели (`quickLimit`, `historyLimit`, `inboxLimit`, `enableClipboard`, `debug`) не
    персистятся — в порту нет ключа настроек, значения сбрасываются при старте. Решить, канон это или нет
    (в Noctalia они живут в `plugin.toml`), и либо добавить ключ `settings`, либо убрать обещание из UI.
-6. UI-переводы: `translations/en.json` никем не читается (ни одного `tr()`), поэтому строки захардкожены.
+5. UI-переводы: `translations/en.json` никем не читается (ни одного `tr()`), поэтому строки захардкожены.
