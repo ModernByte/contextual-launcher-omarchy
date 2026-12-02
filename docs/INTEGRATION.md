@@ -4,10 +4,11 @@ How the plugin meets the shell. Read this together with
 [ARCHITECTURE.md](ARCHITECTURE.md) (ownership) and [API-NOTES.md](API-NOTES.md)
 (what is actually verified on this machine).
 
-Status: **the port is defined and tested in isolation; no adapter ships yet.**
-There is no Quickshell, Hyprland or Omarchy on the development machine, so the
-adapter below is a reference implementation that has never run. Do not read it
-as "integration done".
+Status: **an adapter ships (0.3.0), but it has never run on a live host.** There
+is no Quickshell, Hyprland or Omarchy on the development machine, so
+`contextual-launcher/QuickshellHost.qml` is verified only through the pure JS it
+delegates to. Do not read it as "integration done": §4 lists what a live host
+still has to confirm.
 
 ---
 
@@ -26,7 +27,7 @@ overlay.qml / bar-widget.qml / panel.qml        (UI: read state, send commands)
           HostPort.qml                           (contract; null object by default)
                 ▲
                 │  one object per shell, attached at startup
-          Quickshell adapter                     (compositor, storage, clipboard, spawn)
+          QuickshellHost.qml                     (compositor, storage, clipboard, spawn)
 ```
 
 Consequences:
@@ -67,7 +68,7 @@ Declared in `HostPort.qml`; the service calls only these members.
 |---|---|
 | `attached: bool` | `true` only for a real adapter. Drives `status.state`. |
 | `read(key) -> string \| null` | Persisted JSON text for `pins`, `locked`, `history`, `inbox`, `memory`. |
-| `write(key, text) -> bool` | Atomic write; `true` only when the data really landed. |
+| `write(key, text) -> bool` | Atomic write; `true` only when the data really landed (§3 explains how the shipped adapter approximates this). |
 | `erase(key)` | Remove a key (used by unlock / clear history). |
 | `copyText(text) -> bool` | Replace the clipboard contents. |
 | `clipboardText() -> string \| null` | Read the clipboard. Only called when a snapshot is taken (summon or refresh) and only when the user enabled clipboard context. |
@@ -89,185 +90,70 @@ Rules the adapter must keep:
 
 ---
 
-## 3. Reference Quickshell adapter (unverified)
+## 3. The shipped adapter
 
-Facts used here are from the Quickshell v0.2 docs (see [API-NOTES.md](API-NOTES.md)):
-`Quickshell.statePath()`, `Quickshell.clipboardText`, `Quickshell.execDetached()`,
-`Quickshell.Io.FileView` (`path`, `text`, `atomicWrites`, `blockLoading`),
-`Quickshell.Io.Process` (`command`, `workingDirectory`, `running`, `exited`),
-`Quickshell.Hyprland.activeToplevel` / `HyprlandToplevel.lastIpcObject`.
+`contextual-launcher/QuickshellHost.qml` implements the port. It is deliberately
+split in three, because only the first two can be executed here:
 
-```qml
-import QtQuick
-import Quickshell
-import Quickshell.Io
-import Quickshell.Hyprland
-import "."
+| Part | File | What it is | Tested |
+|---|---|---|---|
+| Slot accounting | `js/pool.js` | bounded process pool: `create`/`submit`/`finish`/`expire`/`cancelKey` | yes, `tests/tst_host.qml` |
+| Extraction flow | `js/enrich.js` | every branch of git root / terminal cwd / editor title resolution | yes, `tests/tst_host.qml` |
+| I/O | `QuickshellHost.qml` | compositor, storage, clipboard, process spawn | **no** — needs a live shell |
 
-HostPort {
-    id: adapter
+The rule the split enforces: **no product decision lives in the adapter.** Every
+argv comes from `js/commands.js`, every extraction branch from `js/enrich.js`,
+every slot rule from `js/pool.js`. `QuickshellHost.qml` only moves bytes and
+signals, which is why the untestable file is small enough to review by eye.
 
-    attached: true
+Facts used are from the Quickshell v0.2.0 docs (see [API-NOTES.md](API-NOTES.md)
+§5). Behaviour, and where it deviates from the v0.2 contract:
 
-    // ---- storage: one FileView per key, atomic by default ------------------
-    // TODO(host): verify the directory name against the installed Quickshell.
-    readonly property string stateDir: Quickshell.statePath("contextual-launcher")
+- **Attachment.** `attached` is true only when `Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")`
+  answers and `Hyprland.activeToplevel` is reachable through a guarded read. A
+  shell started outside Hyprland stays detached and the service degrades instead
+  of publishing an unverifiable context.
+- **Storage.** One `Quickshell.Io.FileView` per key under `Quickshell.stateDir`,
+  paths `contextual-launcher.<key>.json`; `atomicWrites` is on by default. Each
+  view is loaded once at startup (`blockLoading: true` only there). `read()` calls
+  the documented `text()` **function**. `write()`/`erase()` call `setText()` and
+  report the last outcome the store told us for that key — FileView queues the
+  write and the truth arrives later as `saved`/`saveFailed`, so the first write of
+  a key is optimistic. This is a deviation from "true only when it landed":
+  honouring it synchronously would mean `blockWrites`, i.e. blocking the main
+  thread, which rule 1 forbids.
+- **Clipboard.** `Quickshell.clipboardText` both ways. Under Wayland a read can be
+  empty unless a quickshell surface is focused, so an empty string is reported as
+  "no clipboard context" rather than as an empty one.
+- **Compositor.** `liveContext()` reads the focused toplevel, `Hyprland`'s IPC
+  fields when they are exposed and the Wayland `title`/`appId` otherwise, then
+  derives flags through `js/context.js` (`Context.deriveFlags`). The window class
+  and pid are read from `lastIpcObject`; the docs describe that property on
+  `HyprlandToplevel` but not the access path from `Hyprland.activeToplevel`, so
+  the adapter accepts both shapes and works without the IPC half (a window with
+  only `title`/`appId` still yields a usable context). **Unverified.**
+- **Enrich.** `Enrich.enrich(fields, exec, callback)` runs on a shared
+  `exec(argv, timeout, callback)` that submits to the pool. One generation counter
+  groups all requests of one enrichment under a single key, so a superseding
+  `enrich()` cancels the stale group instead of letting it hold slots.
+- **Path probing.** `pathExists()` answers from a 5 s cache and returns `null`
+  while an async `test -e` is in flight — the port allows "cannot tell", and a
+  lock is invalidated only by a proven absence (exit 1), never by a timeout.
+- **Process.** Four `Process` slots (`StdioCollector` for stdout/stderr) plus a
+  `Timer` per slot. On timeout the child gets SIGKILL and its slot is released on
+  the exit it reports; a grace timer takes the slot back by force if that exit
+  never arrives, so one stuck child cannot freeze every extractor.
+- **Terminal plans.** `spawn({terminal: true})` runs
+  `Quickshell.execDetached(["sh", "-c", command])`: the v0.2 docs state that
+  `execDetached` takes an argv list and does **not** run a shell, while a terminal
+  plan is the one plan the service hands over already quoted. Opening a real
+  terminal *window* needs the Omarchy terminal binding, which is not verified
+  here — this is the main remaining host gap.
 
-    property var _views: ({
-        pins: pinsView,
-        locked: lockedView,
-        history: historyView,
-        inbox: inboxView,
-        memory: memoryView,
-    })
-
-    function _view(key) {
-        return adapter._views[key] || null
-    }
-
-    function read(key) {
-        var view = adapter._view(key)
-        return view ? view.text : null
-    }
-
-    function write(key, text) {
-        var view = adapter._view(key)
-        if (!view) return false
-        view.setText(text)
-        return true
-    }
-
-    function erase(key) {
-        adapter.write(key, "null")
-    }
-
-    FileView {
-        id: pinsView
-        path: adapter.stateDir + "/pins.json"
-        blockLoading: true          // startup only, before the UI is interactive
-    }
-
-    FileView {
-        id: lockedView
-        path: adapter.stateDir + "/locked.json"
-        blockLoading: true
-    }
-
-    FileView {
-        id: historyView
-        path: adapter.stateDir + "/history.json"
-        blockLoading: true
-    }
-
-    FileView {
-        id: inboxView
-        path: adapter.stateDir + "/inbox.json"
-        blockLoading: true
-    }
-
-    FileView {
-        id: memoryView
-        path: adapter.stateDir + "/memory.json"
-        blockLoading: true
-    }
-
-    // ---- clipboard ---------------------------------------------------------
-    // The docs list `clipboardText` as a writable property (readonly ones are
-    // marked as such), so assigning it copies. Verify on the real host: the
-    // service tolerates a false return by reporting "Could not copy".
-
-    function copyText(text) {
-        Quickshell.clipboardText = String(text)
-        return true
-    }
-
-    function clipboardText() {
-        var text = Quickshell.clipboardText
-        return (text === undefined || text === "") ? null : text
-    }
-
-    // ---- compositor --------------------------------------------------------
-
-    function liveContext() {
-        var toplevel = Hyprland.activeToplevel
-        if (!toplevel) return null
-        var ipc = toplevel.lastIpcObject || {}
-        return {
-            fields: {
-                application: field(ipc["class"] || "", "compositor", "verified"),
-                "class": field(ipc["class"] || "", "compositor", "verified"),
-                title: field(toplevel.title || "", "compositor", "verified"),
-                workspace: field(String((toplevel.workspace || {}).id || ""), "compositor", "verified"),
-            },
-            derived: derivedFlags(ipc["class"] || ""),
-        }
-    }
-
-    function field(value, source, state) {
-        return { value: value, source: source, confidenceState: state, reason: null }
-    }
-
-    function derivedFlags(windowClass) {
-        // The service re-derives nothing: it trusts these flags, so keep them
-        // aligned with js/context.js (single source of truth is the JS module).
-        return { isEditor: false, isTerminal: false, isBrowser: false, isMedia: false, isPrivate: false }
-    }
-
-    // ---- enrich: git root, terminal cwd, remote ----------------------------
-    // TODO(host): the extractor needs `git -C <dir> rev-parse --show-toplevel`,
-    // a per-window terminal cwd, and the origin remote. Each one is a Process
-    // with a timeout; none of them may block. Until then the fields stay
-    // `unavailable` and the service reports `no-context` honestly.
-
-    function enrich(fields, callback) {
-        callback()
-    }
-
-    function pathExists(path) {
-        return null        // "cannot tell" until an extractor can prove it
-    }
-
-    // ---- process -----------------------------------------------------------
-
-    Process {
-        id: process
-        property var request: null
-
-        onExited: function (exitCode) {
-            var pending = process.request
-            process.request = null
-            if (pending && typeof pending.onDone === "function") {
-                pending.onDone(exitCode, process.stdout.text, process.stderr.text)
-            }
-        }
-    }
-
-    function spawn(request) {
-        if (request.terminal) {
-            // TODO(host): open the terminal through the shell's terminal binding.
-            Quickshell.execDetached(request.command)
-            if (typeof request.onDone === "function") request.onDone(0, "", "")
-            return true
-        }
-        if (process.running) return false      // one captured process at a time
-        process.request = request
-        process.command = request.argv
-        process.workingDirectory = request.cwd || ""
-        process.running = true
-        return true
-    }
-}
-```
-
-Known gaps in the sketch above (all of them are why it is not shipped):
-
-- one `Process` is not enough: a git status must not queue behind a git push;
-  the adapter needs a small pool and a per-request timeout;
-- `Quickshell.execDetached` takes an argv array, not a command string, so the
-  terminal path needs the shell's terminal helper instead;
-- `derivedFlags` must call `js/context.js` rather than return placeholders;
-- `Quickshell.statePath` must be checked against the installed version (0.3.2 is
-  in the CachyOS repos, the docs read were v0.2.0).
+The adapter is **not** in the `qmllint` gate: it imports Quickshell and there is
+no Quickshell on this machine, so the linter cannot resolve one of its types.
+`tests/run.sh` says so inline, and the pure halves it delegates to are the ones
+under test.
 
 ---
 
@@ -275,14 +161,17 @@ Known gaps in the sketch above (all of them are why it is not shipped):
 
 | Feature | Where | Status |
 |---|---|---|
-| focus / title events → `liveContext()` | adapter | not implemented |
-| git root + terminal cwd extractors → `enrich()` | adapter | not implemented |
+| focus / title events → `liveContext()` | adapter | implemented, unverified (IPC half documented only) |
+| window class + pid from Hyprland IPC | adapter | implemented defensively, unverified |
+| git root + terminal cwd extractors → `enrich()` | `js/enrich.js` | implemented, covered by `tests/tst_host.qml` |
+| process pool with timeouts | `js/pool.js` + adapter | implemented, pool covered by tests |
+| atomic persistence | adapter | implemented, unverified |
 | clipboard read/write | adapter | documented, unverified |
-| atomic persistence | adapter | documented, unverified |
-| process pool with timeouts | adapter | not implemented |
+| terminal window (not `sh -c`) | adapter | **open**: no verified Quickshell/Omarchy API |
+| `StdioCollector.text` completeness on exit | adapter | documented, unverified |
 | theme tokens | UI entries | placeholder (`Theme.qml`), see STATE.md |
 | summon / dismiss keybind | shell | not wired |
 | multi-monitor placement | overlay | not implemented |
 
 The service side of every row is already implemented and covered by
-`tests/tst_service.qml`.
+`tests/tst_service.qml`; the adapter's pure halves by `tests/tst_host.qml`.

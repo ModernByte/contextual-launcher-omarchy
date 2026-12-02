@@ -123,15 +123,43 @@ window **class** lives in `lastIpcObject.class`, not as a direct property.
 `blockLoading` blocks the loader, so it is only acceptable for small files read
 once at startup (the five store files), never for anything on a summon path.
 
+More, read while writing the adapter (`QuickshellHost.qml`):
+
+- `Quickshell.env(name)` — reads an environment variable; returns null when it is
+  unset. This is what the adapter uses to tell "a shell hosted by Hyprland" from
+  "a shell started for a screenshot".
+- `Quickshell.execDetached(argv)` — takes an **argv list** (or a context object),
+  never a command string, and does *not* run a shell. A quoted shell string
+  therefore needs `["sh", "-c", ...]` spelled out.
+- `FileView.text()` / `FileView.data()` are **functions**, not properties. The
+  v0.2 docs also list `blockWrites`; it is not used — blocking the main thread on
+  a store write is exactly what rule 1 forbids.
+- `FileView` signals: `saved`, `saveFailed(error)`, `loaded`, `loadFailed`. A
+  queued write reports its outcome later, so `write()` cannot be synchronous and
+  honest at the same time (see INTEGRATION §3).
+- `Process.exited(exitCode, exitStatus)`; `running = false` sends SIGTERM and
+  `signal(n)` sends `n` (9 = SIGKILL). `stdout`/`stderr` are stream handlers —
+  `StdioCollector` exposes the whole buffer as `text`.
+- **Unresolved:** the docs describe `lastIpcObject` on `HyprlandToplevel` and say a
+  `HyprlandToplevel` can be used as an attached object of a Wayland toplevel, but
+  they do not state the access path from `Hyprland.activeToplevel`. `activeToplevel`
+  itself is a `Quickshell.Wayland.Toplevel` (`title`, `appId`, `activated`,
+  `screens`). The adapter reads the IPC fields when present and falls back to the
+  Wayland properties, so a missing path costs the class/pid, not the context.
+  Not verified — see `docs/INTEGRATION.md` §4.
+
 ## 6. What could not be verified here
 
 | Claim | Why |
 |---|---|
 | the plugin manifest (`manifest.json`, kinds `service`/`overlay`/`bar-widget`/`panel`) | no Omarchy shell to load it |
-| the adapter in [INTEGRATION.md](INTEGRATION.md) | no Quickshell, no Hyprland |
+| `contextual-launcher/QuickshellHost.qml` | no Quickshell, no Hyprland. Also **not linted**: `qmllint` cannot resolve the Quickshell imports, so `tests/run.sh` skips it with an inline comment and tests `js/pool.js` + `js/enrich.js` instead |
+| the `HyprlandToplevel.lastIpcObject` access path from `Hyprland.activeToplevel` | documented as a type, not documented as a path; the adapter handles both shapes |
+| `FileView` write outcome timing (`saved`/`saveFailed` vs a synchronous return) | needs a live engine; the docs only say the write is queued |
+| `StdioCollector.text` being complete at `exited` | documented, but the docs are v0.2.0 and the repos ship 0.3.2 |
 | theme tokens | no Omarchy theme to read |
 | multi-monitor placement | no compositor |
-| real git/terminal/clipboard side effects | exercised against a fake host only |
+| real git/terminal/clipboard side effects | exercised against a fake host and fake `exec` only |
 
 Everything else — context pipeline, registry, ranking, risk policy,
 preview/confirm, execution results, workflow progress/cancel/retry, memory,

@@ -119,8 +119,10 @@ Omarchy is explicitly agentic. The architecture treats agents as first-class:
 
 ## 11. Module Layout As Implemented
 
-The files below exist and are covered by `tests/run.sh`. Everything not listed
-here (host adapter, extractors, theme values) is still open — see
+The files below exist. All of them are exercised by `tests/run.sh` **except**
+`QuickshellHost.qml`, which imports Quickshell: it is not linted or run here, and
+its pure halves (`js/pool.js`, `js/enrich.js`) are tested instead. Everything not
+listed here (theme values, monitor placement) is still open — see
 [STATE.md](../STATE.md).
 
 ```
@@ -131,6 +133,7 @@ contextual-launcher/
 ├── bar-widget.qml         # indicator; vocabulary = { summon }
 ├── panel.qml              # settings editor; otherwise sends commands
 ├── HostPort.qml           # host boundary (null object by default)
+├── QuickshellHost.qml     # the only file that talks to the shell (not linted/tested here)
 ├── Theme.qml              # the single placeholder palette (TODO-theme)
 └── js/
     ├── context.js         # ContextField, Snapshot, header, lock validation
@@ -143,6 +146,8 @@ contextual-launcher/
     ├── memory.js          # per-context action usage
     ├── history.js         # situations + diff
     ├── inbox.js           # captured situations
+    ├── pool.js            # bounded process pool: slots, FIFO queue, cancelKey
+    ├── enrich.js          # extraction flow: git root, terminal cwd, editor title
     └── store.js           # persistence codec + sanitizers
 ```
 
@@ -153,8 +158,13 @@ contextual-launcher/
   `service.commandChannel`.
 - `service.qml` is pure QtQuick. Everything outside the plugin (compositor,
   storage, clipboard, processes) crosses `HostPort.qml`, so the service loads and
-  is testable without Quickshell. The adapter contract and a reference
-  implementation are in [INTEGRATION.md](INTEGRATION.md).
+  is testable without Quickshell. The adapter contract and the shipped adapter
+  are in [INTEGRATION.md](INTEGRATION.md).
+- The adapter is split so that its untestable part is thin: `js/pool.js` decides
+  slots, `js/enrich.js` decides extraction, and `QuickshellHost.qml` only moves
+  bytes and signals. Both JS modules are pure — no timers, no processes, no host
+  access — and are covered by `tests/tst_host.qml`; a product decision written
+  into the adapter would be a decision nothing can test.
 - Execution is split in two: `js/commands.js` decides *what* to run (a plan, pure
   and testable), `service.qml` is the only place that calls the host to run it.
 - `forcePreview` can only add a confirmation. There is no argument that skips a

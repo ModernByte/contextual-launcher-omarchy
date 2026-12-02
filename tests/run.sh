@@ -54,8 +54,19 @@ export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
 failed=0
 
 # ---- 1. lint ---------------------------------------------------------------
+# QuickshellHost.qml is deliberately NOT linted. It imports Quickshell /
+# Quickshell.Io / Quickshell.Hyprland, and there is no Quickshell on this
+# machine, so `qmllint` cannot resolve a single one of its types. It is not run
+# either: it is the only file that talks to the shell, and it is verified (or
+# not) on a live host - see docs/INTEGRATION.md §4. What it delegates to is pure
+# JS (`js/pool.js`, `js/enrich.js`) and is covered by tests/tst_host.qml.
 echo "== qmllint =="
+lint_exclude="QuickshellHost.qml"
 for file in "$plugin"/*.qml; do
+    if [ "$(basename "$file")" = "$lint_exclude" ]; then
+        echo "skip $(basename "$file") (imports Quickshell; not lintable here)"
+        continue
+    fi
     report="$("$linter" "$file" 2>&1)"
     problems="$(printf '%s' "$report" | grep -cE '^(Warning|Error):')"
     if [ "$problems" -ne 0 ]; then
@@ -85,6 +96,19 @@ fi
 echo "== tests =="
 output="$("$runner" -input "$here" 2>&1)" || true
 printf '%s\n' "$output"
+
+# qmltestrunner discovers tests/tst_*.qml by itself, so a file that stopped
+# being collected (a typo in the name, a parse error that removes the suite)
+# would still look green. The suites that must run are named here explicitly.
+suites="ContextualLauncherLogic ContextualLauncherEntries ContextualLauncherService ContextualLauncherHost"
+for suite in $suites; do
+    if printf '%s' "$output" | grep -q "::${suite}::"; then
+        echo "ok   suite $suite"
+    else
+        echo "tests: FAILED suite $suite did not run" >&2
+        failed=1
+    fi
+done
 
 # qmltestrunner exits 0 even when a test fails, so the verdict is parsed.
 if ! printf '%s' "$output" | grep -qE '^Totals: .* 0 failed'; then

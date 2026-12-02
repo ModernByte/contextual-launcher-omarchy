@@ -8,7 +8,8 @@ import QtQml
 //
 //   * `service.qml` stays pure QtQuick and loads without Quickshell;
 //   * the contract is written down once, in the one file the shell adapter has
-//     to satisfy (docs/INTEGRATION.md shows a Quickshell adapter);
+//     to satisfy (contextual-launcher/QuickshellHost.qml implements it, and is
+//     described in docs/INTEGRATION.md §3);
 //   * the base implementation below is a null object, so a missing adapter
 //     degrades the service instead of crashing it.
 //
